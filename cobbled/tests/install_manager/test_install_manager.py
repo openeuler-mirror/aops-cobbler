@@ -25,6 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, call, patch
 
+from flask import Flask
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -397,6 +398,86 @@ class TestCheckInstallationStatus(unittest.TestCase):
             call("1", "round-1", succeeded=False, expected_started_at=started_at),
             call("2", "round-2", succeeded=False, expected_started_at=started_at),
         ])
+
+
+class TestGetInstallLogFile(unittest.TestCase):
+
+    def setUp(self):
+        self.app = Flask(__name__)
+        self.app_context = self.app.app_context()
+        self.app_context.push()
+
+    def tearDown(self):
+        self.app_context.pop()
+
+    def test_rejects_empty_json_body(self):
+        with self.app.test_request_context(json={}):
+            response = view.GetInstallLogFile().post()
+
+        self.assertEqual(response.json["code"], 400)
+        self.assertEqual(response.json["msg"], InstallCons.CHECK_LOG_FILE_NAME_TIPS)
+
+    def test_rejects_non_string_log_file_name(self):
+        for invalid_name in (123, [], ["host-1"], {"name": "host-1"}, True):
+            with self.subTest(log_file_name=invalid_name), \
+                    self.app.test_request_context(json={"log_file_name": invalid_name}):
+                response = view.GetInstallLogFile().post()
+
+            self.assertEqual(response.json["code"], 400)
+            self.assertEqual(response.json["msg"], InstallCons.CHECK_LOG_FILE_NAME_TIPS)
+
+    def test_rejects_missing_log_file(self):
+        with tempfile.TemporaryDirectory() as log_dir:
+            with self.app.test_request_context(json={"log_file_name": "missing-host"}), \
+                    patch.object(view, "os_install_log_dir", log_dir):
+                response = view.GetInstallLogFile().post()
+
+        self.assertEqual(response.json["code"], 400)
+        self.assertEqual(response.json["msg"], InstallCons.CHECK_LOG_FILE_EXITS_TIPS)
+
+    def test_rejects_directory_matching_log_file_path(self):
+        with tempfile.TemporaryDirectory() as log_dir:
+            os.mkdir(os.path.join(log_dir, "host-dir.log"))
+            with self.app.test_request_context(json={"log_file_name": "host-dir"}), \
+                    patch.object(view, "os_install_log_dir", log_dir):
+                response = view.GetInstallLogFile().post()
+
+        self.assertEqual(response.json["code"], 400)
+        self.assertEqual(response.json["msg"], InstallCons.CHECK_LOG_FILE_EXITS_TIPS)
+
+    def test_rejects_when_commonpath_does_not_match_base_dir(self):
+        with tempfile.TemporaryDirectory() as log_dir:
+            Path(log_dir, "host-1.log").write_text("log content", encoding="utf-8")
+            with self.app.test_request_context(json={"log_file_name": "host-1"}), \
+                    patch.object(view, "os_install_log_dir", log_dir), \
+                    patch.object(view.os.path, "commonpath", return_value="/unrelated"):
+                response = view.GetInstallLogFile().post()
+
+        self.assertEqual(response.json["code"], 400)
+        self.assertEqual(response.json["msg"], InstallCons.CHECK_LOG_FILE_EXITS_TIPS)
+
+    def test_rejects_when_resolved_path_equals_base_dir(self):
+        with tempfile.TemporaryDirectory() as log_dir:
+            expected_base_dir = os.path.abspath(log_dir)
+            with self.app.test_request_context(json={"log_file_name": "host-1"}), \
+                    patch.object(view, "os_install_log_dir", log_dir), \
+                    patch.object(view.os.path, "abspath", return_value=expected_base_dir):
+                response = view.GetInstallLogFile().post()
+
+        self.assertEqual(response.json["code"], 400)
+        self.assertEqual(response.json["msg"], InstallCons.CHECK_LOG_FILE_EXITS_TIPS)
+
+    def test_rejects_when_commonpath_raises_value_error(self):
+        with tempfile.TemporaryDirectory() as log_dir:
+            Path(log_dir, "host-1.log").write_text("log content", encoding="utf-8")
+            with self.app.test_request_context(json={"log_file_name": "host-1"}), \
+                    patch.object(view, "os_install_log_dir", log_dir), \
+                    patch.object(view.os.path, "commonpath",
+                                 side_effect=ValueError("Paths don't have the same drive")):
+                response = view.GetInstallLogFile().post()
+
+        self.assertEqual(response.json["code"], 400)
+        self.assertEqual(response.json["msg"], InstallCons.CHECK_LOG_FILE_EXITS_TIPS)
 
 
 if __name__ == "__main__":
