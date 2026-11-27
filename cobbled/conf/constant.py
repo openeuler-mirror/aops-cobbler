@@ -54,6 +54,8 @@ class RouteCons:
     QUERY_SCRIPT = "/cobbler/queryScript"
     DELETE_SCRIPT = "/cobbler/deleteScript"
 
+    HEALTH = "/cobbler/health"
+
 
 class HostCons:
     # host template file content
@@ -149,3 +151,19 @@ class ScriptCons:
     CHECK_SCRIPT_FILE_TIPS = "The script file can not be none."
     UPLOAD_SCRIPT_SUCCESS_TIPS = "The script file upload successfully."
     DELETE_SCRIPT_SUCCESS_TIPS = "The script file delete successfully."
+
+
+class HealthCons:
+    COBBLER_TIMEOUT = 3
+    MYSQL_TIMEOUT = 3
+    CACHE_TTL_SECONDS = 5.0
+    WAIT_TIMEOUT_SECONDS = 10.0
+    SCHEDULER_JOB_ID = "1000"
+    REQUIRED_TABLES = ("raw_host", "installation_cleanup")
+    VALID_MODES = ("full", "live")
+
+    HEALTHY_TIPS = "Service is healthy."
+    DEGRADED_TIPS = "Service is degraded."
+    UNHEALTHY_TIPS = "Service is unhealthy."
+    INVALID_MODE_TIPS = "Invalid health check mode. Supported values: full, live."
+    INVALID_REFRESH_TIPS = "Invalid refresh parameter. Supported values: 0, 1, true, false."

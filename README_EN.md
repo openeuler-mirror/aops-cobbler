@@ -145,22 +145,22 @@ Adjust the checks if you changed the port or log path. To start at boot, run `su
 
 ## Service Verification
 
-Replace the address and port with your configured listen address. This read-only endpoint returns a host import CSV template:
+Replace the address and port with your configured listen address. Use the read-only health and environment self-check endpoint to verify the service and its dependencies:
+
+```bash
+curl --fail-with-body --include \
+  http://127.0.0.1:8888/cobbler/health
+```
+
+- **Full self-check** (default `mode=full`): verifies process liveness, MySQL connectivity and required tables (`raw_host`, `installation_cleanup`), Cobbler XML-RPC connectivity and credentials, key directories (ISO, Kickstart, scripts, install logs), external tools (`ipmitool`, `ksvalidator`), and background scheduler status. Returns HTTP `200` for `ok` or `degraded`, and HTTP `503` when any required dependency is `unhealthy`. Results are cached in-process for 5 seconds; append `?refresh=1` to force an immediate probe during troubleshooting.
+- **Lightweight liveness probe** (`?mode=live`): verifies only that the API process and router are responsive without touching MySQL or Cobbler, suitable for frequent systemd, Docker, or Kubernetes `livenessProbe` checks:
 
 ```bash
 curl --fail --show-error --include \
-  http://127.0.0.1:8888/cobbler/getHostTemplateFile
+  "http://127.0.0.1:8888/cobbler/health?mode=live"
 ```
 
-Expect HTTP `200`, a `Content-Disposition: attachment; filename=template.csv` header, and this first line in the response body:
-
-```text
-host_name,host_mac,bmc_ip,bmc_user_name,bmc_passwd
-```
-
-This checks only the API process and route, not database connectivity, Cobbler connectivity, or the full installation workflow. There is no page registered at `/`; a `404` there does not mean the service failed to start.
-
-For further checks, use the host query endpoint to exercise database access and the ISO query endpoint to exercise Cobbler access, and inspect the business result in the response body. See the [REST API documentation](./docs/api.md) (in Chinese) for endpoint parameters, response schemas, and status definitions; route constants and registrations are in [cobbled/conf/constant.py](./cobbled/conf/constant.py) and [cobbled/url.py](./cobbled/url.py).
+There is no page registered at `/`; a `404` there does not mean the service failed to start. The read-only `GET /cobbler/getHostTemplateFile` endpoint remains available for downloading the host import CSV template. See the [REST API documentation](./docs/api.md) (in Chinese) for endpoint parameters, response schemas, and status definitions; route constants and registrations are in [cobbled/conf/constant.py](./cobbled/conf/constant.py) and [cobbled/url.py](./cobbled/url.py).
 
 ## Container Deployment Example
 
