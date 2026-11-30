@@ -44,13 +44,27 @@ class TestAutoInstallResponse(unittest.TestCase):
                 self.assertEqual(response.status_code, result.code)
                 self.assertEqual(response.json, expected)
                 factory.return_value.run.assert_called_once_with(
-                    **self.payload, script_name=None, install_rpm=None, gateway=None)
+                    **self.payload, script_name=None, install_rpm=None, gateway=None,
+                    reuse_host_ip=True)
 
     def test_invalid_fields_are_rejected_before_workflow_construction(self):
         invalid_fields = (
             {"iso_name": 123}, {"ks_name": "../test"}, {"arch": "invalid"},
             {"host_list": [None]}, {"host_list": "host"},
             {"host_list": [{"bmc_ip": "invalid"}]}, {"script_name": "../test"},
+            {"host_list": [{"bmc_ip": "192.0.2.1", "host_ip": "invalid"}]},
+            {"host_list": [{"bmc_ip": "192.0.2.1", "host_ip": "192.0.2.10/24"}]},
+            {"host_list": [{"bmc_ip": "192.0.2.1", "host_ip": 123}]},
+            {"host_list": [{"bmc_ip": "192.0.2.1", "host_ip": False}]},
+            {"host_list": [
+                {"bmc_ip": "192.0.2.1", "host_ip": "192.0.2.100"},
+                {"bmc_ip": "192.0.2.2", "host_ip": "192.0.2.100"},
+            ]},
+            {"reuse_host_ip": "true"},
+            {"reuse_host_ip": "false"},
+            {"reuse_host_ip": 1},
+            {"reuse_host_ip": 0},
+            {"reuse_host_ip": []},
             {"install_rpm": ["vim"]},
             {"install_rpm": "vim'; echo injected >&2; #"},
             {"install_rpm": "-y"},
@@ -63,6 +77,40 @@ class TestAutoInstallResponse(unittest.TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(response.json["code"], 400)
                 factory.assert_not_called()
+
+    def test_accepts_host_ip_and_reuse_host_ip_options(self):
+        cases = (
+            {
+                "host_list": [
+                    {"bmc_ip": "192.0.2.1", "host_ip": "192.0.2.100"},
+                    {"bmc_ip": "192.0.2.2", "host_ip": ""},
+                    {"bmc_ip": "192.0.2.3", "host_ip": None},
+                ],
+                "reuse_host_ip": False,
+            },
+            {
+                "host_list": [{"bmc_ip": "192.0.2.1"}],
+                "reuse_host_ip": True,
+            },
+            {
+                "host_list": [{"bmc_ip": "192.0.2.1"}],
+                "reuse_host_ip": None,
+            },
+        )
+        for fields in cases:
+            with self.subTest(fields=fields), patch.object(view, "InstallationWorkflow") as factory:
+                factory.return_value.run.return_value = InstallationResult(200, "ok")
+                response = self.client.post("/install", json={**self.payload, **fields})
+                self.assertEqual(response.status_code, 200)
+                expected_reuse = True if fields["reuse_host_ip"] is None else fields["reuse_host_ip"]
+                self.assertEqual(
+                    factory.return_value.run.call_args.kwargs["host_list"],
+                    fields["host_list"],
+                )
+                self.assertEqual(
+                    factory.return_value.run.call_args.kwargs["reuse_host_ip"],
+                    expected_reuse,
+                )
 
     def test_accepts_comma_separated_package_names(self):
         with patch.object(view, "InstallationWorkflow") as factory:

@@ -4,12 +4,19 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from uuid import uuid4
 
+from sqlalchemy import text
+
+from cobbled.conf.constant import InstallCons
 from cobbled.database.table import InstallationCleanup, RawHost
 from cobbled.install_manager.configuration import (
     CobblerInstallationConfiguration,
     InstallationConfigurationError,
 )
 from cobbled.log.log import LOGGER
+
+
+_UNSET = object()
+HOST_IP_LOCK_TIMEOUT = 10
 
 
 class InstallationConflict(ValueError):
@@ -73,43 +80,114 @@ class InstallationLifecycle:
             self.session.rollback()
             raise
 
+    def _host_ip_occupied(self, host_ip, host_id):
+        """检查目标 host_ip 是否已被数据库中的其他主机占用。"""
+        if not host_ip:
+            return False
+        conflict = (
+            self.session.query(RawHost.host_id)
+            .filter(RawHost.host_ip == host_ip, RawHost.host_id != host_id)
+            .first()
+        )
+        return conflict is not None
+
+    @contextmanager
+    def _host_ip_lock(self, host_ip, *, fail_on_timeout=True):
+        """在 MySQL 上对目标 host_ip 加会话级命名锁，串行化跨主机 IP 分配写入。"""
+        if not host_ip:
+            yield True
+            return
+        try:
+            bind = self.session.get_bind()
+        except Exception:
+            bind = None
+        if getattr(getattr(bind, "dialect", None), "name", None) != "mysql":
+            yield True
+            return
+
+        engine = getattr(bind, "engine", bind)
+        lock_name = f"aops_host_ip:{host_ip}"
+        with engine.connect() as lock_conn:
+            acquired = lock_conn.execute(
+                text("SELECT GET_LOCK(:name, :timeout)"),
+                {"name": lock_name, "timeout": HOST_IP_LOCK_TIMEOUT},
+            ).scalar()
+            if acquired != 1:
+                if fail_on_timeout:
+                    raise InstallationConflict("主机 IP 锁定超时，请重试")
+                LOGGER.warning("Timed out acquiring MySQL lock for host_ip %s", host_ip)
+                yield False
+                return
+            try:
+                # 结束可能存在的 REPEATABLE READ 旧快照，确保复核看到已提交的并发写入。
+                self.session.rollback()
+                yield True
+            finally:
+                try:
+                    lock_conn.execute(
+                        text("SELECT RELEASE_LOCK(:name)"),
+                        {"name": lock_name},
+                    )
+                except Exception:
+                    LOGGER.warning("Failed to release MySQL lock for host_ip %s", host_ip)
+
     def prepare_start(self, host_id, round_id, host_ip):
         # 必须在重启前提交；随后 active 再次检查状态并与收尾互斥。
-        with self.active(host_id, round_id) as host:
-            host.host_ip = host_ip
-            host.installation_started_at = self.clock()
+        with self._host_ip_lock(host_ip):
+            with self.active(host_id, round_id) as host:
+                if self._host_ip_occupied(host_ip, host_id):
+                    raise InstallationConflict(InstallCons.HOST_IP_OCCUPIED_TIPS)
+                host.host_ip = host_ip
+                host.installation_started_at = self.clock()
 
     def finish(self, host_id, round_id, *, succeeded, host_ip=None,
-               expected_started_at=None, verify_source=False):
+               expected_started_at=None, verify_source=False,
+               restore_host_ip=_UNSET):
         """结果与清理任务同事务提交；失败不能覆盖已确认的安装完成。"""
-        try:
-            host = self._host(host_id)
-            if host is None or not round_id or host.installation_round != round_id:
-                raise InstallationConflict("安装轮次缺失或不匹配")
-            if expected_started_at is not None and host.installation_started_at != expected_started_at:
-                raise InstallationConflict("安装启动时间已更新")
-            task = self._cleanup(host_id)
-            if task is not None and task.round_id != round_id:
-                raise InstallationConflict("清理任务与安装轮次不匹配")
-            if verify_source and (not host_ip or host.host_ip != host_ip):
-                LOGGER.warning(
-                    "Installation notification source %s does not match reserved IP %s for host %s, round %s",
-                    host_ip, host.host_ip, host_id, round_id)
-            if succeeded:
-                host.status = 1
-                if host_ip:
-                    host.host_ip = host_ip
-            elif host.status == 3:
-                host.status = 4
-            if task is None:
-                self.session.add(InstallationCleanup(
-                    host_id=host_id, round_id=round_id,
-                    system_name=host.installation_system, state="pending",
-                    failures=0, next_attempt_at=self.clock()))
-            self.session.commit()
-        except Exception:
-            self.session.rollback()
-            raise
+        lock_ip = (
+            restore_host_ip
+            if (not succeeded and restore_host_ip not in (_UNSET, None, ""))
+            else None
+        )
+        with self._host_ip_lock(lock_ip, fail_on_timeout=False) as lock_acquired:
+            try:
+                host = self._host(host_id)
+                if host is None or not round_id or host.installation_round != round_id:
+                    raise InstallationConflict("安装轮次缺失或不匹配")
+                if expected_started_at is not None and host.installation_started_at != expected_started_at:
+                    raise InstallationConflict("安装启动时间已更新")
+                task = self._cleanup(host_id)
+                if task is not None and task.round_id != round_id:
+                    raise InstallationConflict("清理任务与安装轮次不匹配")
+                if verify_source and (not host_ip or host.host_ip != host_ip):
+                    LOGGER.warning(
+                        "Installation notification source %s does not match reserved IP %s for host %s, round %s",
+                        host_ip, host.host_ip, host_id, round_id)
+                if succeeded:
+                    host.status = 1
+                    if host_ip:
+                        host.host_ip = host_ip
+                elif host.status == 3:
+                    host.status = 4
+                    if restore_host_ip is not _UNSET:
+                        if not restore_host_ip:
+                            host.host_ip = restore_host_ip
+                        elif not lock_acquired or self._host_ip_occupied(restore_host_ip, host_id):
+                            LOGGER.warning(
+                                "Cannot restore previous IP %s for host %s, round %s because it is occupied or lock timed out; clearing host_ip",
+                                restore_host_ip, host_id, round_id)
+                            host.host_ip = None
+                        else:
+                            host.host_ip = restore_host_ip
+                if task is None:
+                    self.session.add(InstallationCleanup(
+                        host_id=host_id, round_id=round_id,
+                        system_name=host.installation_system, state="pending",
+                        failures=0, next_attempt_at=self.clock()))
+                self.session.commit()
+            except Exception:
+                self.session.rollback()
+                raise
 
     def notify(self, bmc_ip, round_id, host_ip, *, succeeded=True):
         if not round_id:

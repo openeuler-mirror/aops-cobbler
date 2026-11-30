@@ -140,14 +140,28 @@ class InstallChecker:
             return ResUtil.failed(InstallCons.CHECK_RPM_NAME_TIPS)
 
     @staticmethod
+    def check_reuse_host_ip(reuse_host_ip):
+        if reuse_host_ip is not None and not isinstance(reuse_host_ip, bool):
+            return ResUtil.failed(InstallCons.CHECK_REUSE_HOST_IP_TIPS)
+
+    @staticmethod
     def check_host_list(host_list):
         check_result = HostChecker.check_host_list(host_list, dict)
         if check_result:
             return check_result
+        seen_host_ips = set()
         for host in host_list:
             check_result = HostChecker.check_bmc_ip(host.get("bmc_ip"))
             if check_result:
                 return check_result
+            host_ip = host.get("host_ip")
+            check_result = HostChecker.check_host_ip(host_ip)
+            if check_result:
+                return check_result
+            if host_ip not in (None, ""):
+                if host_ip in seen_host_ips:
+                    return ResUtil.failed(InstallCons.HOST_IP_DUPLICATED_IN_REQUEST_TIPS)
+                seen_host_ips.add(host_ip)
 
 
 class HostChecker:

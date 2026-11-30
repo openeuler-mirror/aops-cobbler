@@ -470,28 +470,33 @@ curl -s -X POST -H "Content-Type: application/json" \
 为指定裸机列表准备 Kickstart 模板、Cobbler system 配置及 PXE 引导，并逐台通过 `ipmitool` 设置下次 PXE 启动后重启机器。
 
 - **请求体**（JSON）：
-  - `host_list`（array\<object\>，必填）：1–100 项，每项至少包含 `bmc_ip`（IPv4 字符串），例如 `[{"bmc_ip": "10.10.10.1"}]`。
+  - `host_list`（array\<object\>，必填）：1–100 项，每项至少包含 `bmc_ip`（IPv4 字符串），可选包含 `host_ip`（静态 IPv4 字符串，不含 CIDR；省略、`null` 或 `""` 时按 `reuse_host_ip` 策略决定）。同一请求内多个主机显式指定的非空 `host_ip` 不得重复。例如 `[{"bmc_ip": "10.10.10.1", "host_ip": "10.10.192.210"}]`。
   - `ks_name`（string，必填）：Kickstart 模板名（不含 `.ks`）。
   - `iso_name`（string，必填）：镜像基础名（不含架构后缀与 `.iso`）。
   - `arch`（string，必填）：镜像架构（默认 `x86_64` 或 `aarch64`）。
   - `script_name`（string，可选）：装机后追加执行的自定义脚本名（不含 `.sh`）。省略或 `""` 时不追加。
   - `install_rpm`（string，可选）：需要额外安装的 RPM 包名，多个包以逗号 `,` 分隔（总长度 `<= 256` 字符，最多 `10` 个包，包名匹配 `[A-Za-z0-9][A-Za-z0-9._+-]*`）。非空时服务端会先逐一在本机执行 `yum search` 检查包是否存在。
   - `gateway`（string，可选）：安装后静态网络配置的默认网关 IPv4 地址，用于覆盖 `[host] gateway` 配置；传 `""` 可显式清空配置的静态网关（改为沿用装机网卡默认路由或原有配置）。若传入非空网关，必须位于 `os_start_ip` 与 `[host] subnet_mask` 定义的网段内、不能是网段网络地址或广播地址，且不得落在 `os_start_ip`–`os_end_ip` 分配池内。
+  - `reuse_host_ip`（boolean，可选，默认 `true`）：当 `host_list` 单项未显式传入 `host_ip` 时，是否优先复用该主机在数据库中已有的 `host_ip`。传 `false` 时忽略原 `host_ip` 并从 `os_start_ip`–`os_end_ip` 分配新 IP。
+- **IP 分配与失败保留/释放策略**：
+  - **分配优先级**：① 单机显式指定 `host_ip`（允许位于装机网段 `os_start_ip/subnet_mask` 内且不在 `[os_start_ip, os_end_ip]` 池内的静态地址，但不得为网段/广播地址、当前选定 `gateway` 或 `[cobbler_client] ip`，且不能与其他主机冲突）；② 未指定且 `reuse_host_ip=true` 时复用主机已有 `host_ip`（同样执行网段与冲突校验，校验或冲突失败时直接将该主机标记 `failed`，不静默漂移）；③ 从 `[os_start_ip, os_end_ip]` 分配未占用且未与本批显式指定 IP、网关或服务端 IP 冲突的新地址。
+  - **失败策略**：启动前失败（BMC/配置/冲突等）不改动数据库 `host_ip`；IPMI 重启失败（`power.start` 失败，未开始安装）会将 `host_ip` 精确恢复为本轮前的值（首次裸机释放为 `null`，重装机保留原值）；重启发出后的异步失败（`/cobbler/notify` 上报失败或调度超时判 `status=4`）保留已分配 `host_ip`，避免晚到成功回调前地址被其他主机抢占并支持同机重装直接复用。
 - **部分成功语义与响应说明**：
-  - **请求级失败（返回 HTTP `400`）**：参数格式错误、Kickstart/脚本/镜像（含 Cobbler profile）不存在、`install_rpm` 校验或 `yum search` 失败、网关配置无效，或修改本地 PXE 默认配置失败。
-  - **逐主机处理结果（通常返回 HTTP `200`）**：进入主机循环后，单台主机失败（如数据库无该 `bmc_ip`、IP 池耗尽、BMC 不通、主机仍在装机中或清理未 `done`、Cobbler system 保存/DHCP 同步失败、IPMI 重启失败）**不会**中断同批其他主机；失败原因写入该主机对象的 `result: "failed"` 和 `reason`，整体仍返回 HTTP `200` 与 `data` 结果数组（即使所有主机都因各自前置校验失败而跳过，亦返回 `200`）。
-  - **结果含义**：单台返回 `result: "succeed"` 并附带 `installation_round`（UUID）仅表示已成功下发 PXE 重启指令，不代表操作系统已安装完成。
+  - **请求级失败（返回 HTTP `400`）**：参数格式错误（含 `host_ip` 格式非法、批内显式 `host_ip` 重复、`reuse_host_ip` 非布尔值）、Kickstart/脚本/镜像（含 Cobbler profile）不存在、`install_rpm` 校验或 `yum search` 失败、网关配置无效，或修改本地 PXE 默认配置失败。
+  - **逐主机处理结果（通常返回 HTTP `200`）**：进入主机循环后，单台主机失败（如数据库无该 `bmc_ip`、`host_ip` 越界/冲突、IP 池耗尽、BMC 不通、主机仍在装机中或清理未 `done`、Cobbler system 保存/DHCP 同步失败、IPMI 重启失败）**不会**中断同批其他主机；失败原因写入该主机对象的 `result: "failed"` 和 `reason`，整体仍返回 HTTP `200` 与 `data` 结果数组（即使所有主机都因各自前置校验失败而跳过，亦返回 `200`）。
+  - **结果含义**：单台返回 `result: "succeed"` 并附带 `installation_round`（UUID）及实际生效的 `host_ip`，仅表示已成功下发 PXE 重启指令，不代表操作系统已安装完成；启动前或重启失败的主机不会额外回填 `host_ip`。
 
 ```bash
 curl -s -X POST -H "Content-Type: application/json" \
   -d '{
-    "host_list": [{"bmc_ip": "10.10.10.1"}],
+    "host_list": [{"bmc_ip": "10.10.10.1", "host_ip": "10.10.192.210"}],
     "ks_name": "oe2403-default",
     "iso_name": "openEuler-24.03-LTS",
     "arch": "x86_64",
     "script_name": "post_init",
     "install_rpm": "vim,jq",
-    "gateway": "10.10.192.1"
+    "gateway": "10.10.192.1",
+    "reuse_host_ip": true
   }' \
   http://127.0.0.1:8888/cobbler/autoInstall
 ```
@@ -503,6 +508,7 @@ curl -s -X POST -H "Content-Type: application/json" \
   "data": [
     {
       "bmc_ip": "10.10.10.1",
+      "host_ip": "10.10.192.210",
       "result": "succeed",
       "reason": "",
       "installation_round": "38642f8d-e9c5-4357-b241-89e73ce1e510",

@@ -82,10 +82,16 @@ class AutoInstall(JsonObjectResource):
         script_name = request.json.get("script_name")
         install_rpm = request.json.get("install_rpm")
         requested_gateway = request.json.get("gateway")
+        reuse_host_ip = request.json.get("reuse_host_ip")
 
         # 2，基本校验
-        check_result = ISOChecker.check_iso_name(iso_name) or ISOChecker.check_iso_arch(
-            arch) or KsChecker.check_ks_name(ks_name) or InstallChecker.check_host_list(host_list)
+        check_result = (
+            ISOChecker.check_iso_name(iso_name)
+            or ISOChecker.check_iso_arch(arch)
+            or KsChecker.check_ks_name(ks_name)
+            or InstallChecker.check_host_list(host_list)
+            or InstallChecker.check_reuse_host_ip(reuse_host_ip)
+        )
         if check_result:
             return check_result
 
@@ -117,6 +123,7 @@ class AutoInstall(JsonObjectResource):
         result = workflow.run(
             host_list=host_list, ks_name=ks_name, iso_name=iso_name, arch=arch,
             script_name=script_name, install_rpm=install_rpm, gateway=requested_gateway,
+            reuse_host_ip=True if reuse_host_ip is None else reuse_host_ip,
         )
         return ResUtil.success_or_failed(result.code, result.msg, result.data)
 
