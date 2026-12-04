@@ -138,6 +138,12 @@ class InstallCons:
     AUTO_INSTALL_NOTIFY_TIPS = "Notify aops-cobbler to update host info successfully."
     MODIFY_PXE_LINUX_DEFAULT_TIPS = "Modify pxe linux default file to add inst error."
     NO_AVAILABLE_IP_LEFT_TIPS = "There are no available IP resources left"
+    CHECK_REUSE_HOST_IP_TIPS = "The reuse_host_ip must be a boolean."
+    HOST_IP_DUPLICATED_IN_REQUEST_TIPS = "The host_ip is duplicated in host_list."
+    HOST_IP_OCCUPIED_TIPS = "The host_ip is already occupied by another host."
+    HOST_IP_OUT_OF_SUBNET_TIPS = "The host_ip is outside the usable provisioning subnet."
+    HOST_IP_CONFLICTS_GATEWAY_TIPS = "The host_ip conflicts with the provisioning gateway."
+    HOST_IP_CONFLICTS_SERVER_TIPS = "The host_ip conflicts with the provisioning server IP."
 
     PXE_CONFIG_DIR = "/var/lib/tftpboot/pxelinux.cfg"
     INSTALL_LOG_FORWARD_CMD = "\nlogging --host=ip_addr\n"

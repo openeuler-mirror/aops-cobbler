@@ -130,6 +130,37 @@ class TestLifecycleMySQL(unittest.TestCase):
         self.assertNotEqual(new_round, round_id)
         self.assertNotEqual(old_name, new_name)
 
+    def test_two_hosts_cannot_claim_same_host_ip_concurrently(self):
+        with self.sessions() as session:
+            session.add(RawHost(host_id='test-2', host_name='test-2', bmc_ip='192.0.2.2',
+                                bmc_user_name='user', bmc_passwd='secret',
+                                host_mac='aa:bb:cc:dd:ee:00', status=0))
+            session.commit()
+            round_1, _ = InstallationLifecycle(session).begin('test')
+            round_2, _ = InstallationLifecycle(session).begin('test-2')
+
+        barrier = threading.Barrier(2)
+
+        def claim(host_id, round_id):
+            with self.sessions() as session:
+                barrier.wait(timeout=5)
+                try:
+                    InstallationLifecycle(session).prepare_start(host_id, round_id, '192.0.2.100')
+                    return 'claimed'
+                except InstallationConflict:
+                    return 'blocked'
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(
+                lambda pair: claim(*pair),
+                [('test', round_1), ('test-2', round_2)],
+            ))
+
+        self.assertCountEqual(results, ['claimed', 'blocked'])
+        with self.sessions() as session:
+            holders = session.query(RawHost).filter(RawHost.host_ip == '192.0.2.100').all()
+            self.assertEqual(len(holders), 1)
+
 
 from cobbled.tests.install_manager import test_lifecycle as behavior
 
