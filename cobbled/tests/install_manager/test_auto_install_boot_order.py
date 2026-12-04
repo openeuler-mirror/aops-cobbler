@@ -317,6 +317,67 @@ class TestAutoInstallBootOrder(unittest.TestCase):
         self.proxy.__enter__.assert_not_called()
         self.assertEqual(self.boot_snapshots, [])
 
+    def test_missing_or_failed_host_query_marks_host_and_continues_next(self):
+        cases = (
+            ("query_failed", (False, None)),
+            ("host_missing", (True, [])),
+        )
+        for label, first_response in cases:
+            with self.subTest(case=label):
+                self.proxy.query_host_by_bmc_ip.side_effect = (
+                    lambda bmc, resp=first_response: (
+                        resp if bmc == "192.0.2.1" else (True, [self.hosts[bmc]])
+                    )
+                )
+                result = self.install(host_count=2)
+                self.assertEqual(result.code, 200)
+                first, second = result.data
+                self.assertEqual(first["result"], "failed")
+                self.assertEqual(first["reason"], HostCons.CHECK_HOST_EXITS_TIPS)
+                self.assertEqual(second["result"], "succeed")
+                self.assertEqual(second["reason"], "")
+                self.assertEqual([host_id for host_id, _, _ in self.boot_snapshots], ["2"])
+
+    def test_top_level_exception_preserves_existing_failure_reason(self):
+        def query_host(bmc):
+            if bmc == "192.0.2.1":
+                return (True, [])
+            raise RuntimeError("storage failed")
+
+        self.proxy.query_host_by_bmc_ip.side_effect = query_host
+        result = self.install(host_count=2)
+        self.assertEqual(result.code, 400)
+        self.assertEqual(result.msg, "storage failed")
+        first, second = result.data
+        self.assertEqual(first["result"], "failed")
+        self.assertEqual(first["reason"], HostCons.CHECK_HOST_EXITS_TIPS)
+        self.assertEqual(second["result"], "failed")
+        self.assertEqual(second["reason"], "storage failed")
+        self.assertEqual(self.boot_snapshots, [])
+
+    def test_recovery_finish_exception_is_logged_without_crashing(self):
+        def query_host(bmc):
+            if bmc == "192.0.2.1":
+                return (True, [self.hosts[bmc]])
+            raise RuntimeError("unexpected query crash")
+
+        self.proxy.query_host_by_bmc_ip.side_effect = query_host
+        with patch.object(self.lifecycle_factory, "finish",
+                          side_effect=RuntimeError("recovery db unavailable")) as finish, \
+                patch.object(workflow, "LOGGER") as logger:
+            result = self.install(host_count=2)
+        self.assertEqual(result.code, 400)
+        self.assertEqual(result.msg, "unexpected query crash")
+        self.assertEqual(result.data[0]["result"], "failed")
+        self.assertEqual(result.data[0]["reason"], "unexpected query crash")
+        self.assertEqual(result.data[1]["result"], "failed")
+        self.assertEqual(result.data[1]["reason"], "unexpected query crash")
+        finish.assert_called_once()
+        self.assertEqual(finish.call_args.args[0], "1")
+        self.assertEqual(finish.call_args.kwargs, {"succeeded": False})
+        logger.exception.assert_called_once()
+        self.assertEqual(self.boot_snapshots, [])
+
 
 if __name__ == "__main__":
     unittest.main()

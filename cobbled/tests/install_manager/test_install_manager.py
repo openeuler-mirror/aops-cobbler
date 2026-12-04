@@ -171,6 +171,64 @@ class TestRpmLookup(unittest.TestCase):
                     self.assertIn(message, result.msg)
                     logger.exception.assert_called_once()
 
+    def test_invalid_install_rpm_returns_check_rpm_name_tips(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "sample.ks").write_text("", encoding="utf-8")
+            settings = InstallationSettings(
+                ks_dir=directory, script_dir=directory, client_ip="10.0.0.1",
+                port=8888, subnet_mask=24, os_start_ip="10.0.0.2",
+                os_end_ip="10.0.0.3")
+            workflow = InstallationWorkflow(
+                settings, connect_cobbler=Mock(), host_store=Mock(), power=Mock())
+            invalid_rpms = (
+                ["vim"],
+                "vim; echo injected",
+                "-y",
+                ",".join(["vim"] * 11),
+                "v" * 257,
+            )
+            for install_rpm in invalid_rpms:
+                with self.subTest(install_rpm=install_rpm), \
+                        patch("cobbled.install_manager.workflow.subprocess.run") as run:
+                    result = workflow.run(
+                        host_list=[], ks_name="sample", iso_name="sample",
+                        arch="x86_64", install_rpm=install_rpm)
+                self.assertEqual(result.code, 400)
+                self.assertEqual(result.msg, InstallCons.CHECK_RPM_NAME_TIPS)
+                self.assertIsNone(result.data)
+                run.assert_not_called()
+
+    def test_yum_search_missing_package_returns_check_rpm_exits_tips(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "sample.ks").write_text("", encoding="utf-8")
+            settings = InstallationSettings(
+                ks_dir=directory, script_dir=directory, client_ip="10.0.0.1",
+                port=8888, subnet_mask=24, os_start_ip="10.0.0.2",
+                os_end_ip="10.0.0.3")
+            connect_cobbler = Mock()
+            workflow = InstallationWorkflow(
+                settings, connect_cobbler=connect_cobbler,
+                host_store=Mock(), power=Mock())
+            cases = (
+                ("non_zero_exit", subprocess.CompletedProcess(
+                    ["yum", "search", "missing-pkg"], 1, stdout="", stderr="")),
+                ("no_matches_stderr", subprocess.CompletedProcess(
+                    ["yum", "search", "missing-pkg"], 0, stdout="",
+                    stderr="Error: No matches found.")),
+            )
+            for label, completed in cases:
+                with self.subTest(case=label), \
+                        patch("cobbled.install_manager.workflow.subprocess.run",
+                              return_value=completed) as run:
+                    result = workflow.run(
+                        host_list=[], ks_name="sample", iso_name="sample",
+                        arch="x86_64", install_rpm="missing-pkg")
+                self.assertEqual(result.code, 400)
+                self.assertEqual(result.msg, InstallCons.CHECK_RPM_EXITS_TIPS + "missing-pkg")
+                self.assertIsNone(result.data)
+                run.assert_called_once()
+            connect_cobbler.assert_not_called()
+
 
 class TestHostScheduler(unittest.TestCase):
 
