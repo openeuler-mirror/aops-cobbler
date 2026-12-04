@@ -28,3 +28,19 @@ class IPMIPower:
             "chassis", "bootdev", "pxe") or run_ipmitool(
                 host.get("bmc_ip"), host.get("bmc_user_name"), password,
                 "power", "reset")
+
+    def set_boot_disk(self, host):
+        """Configure next boot device back to local disk."""
+        password = AesUtil.decrypt(host.get("bmc_passwd"))
+        return run_ipmitool(
+            host.get("bmc_ip"), host.get("bmc_user_name"), password,
+            "chassis", "bootdev", "disk")
+
+    def power_off(self, host):
+        """Configure bootdev to disk, then power off; return the first nonzero exit code."""
+        password = AesUtil.decrypt(host.get("bmc_passwd"))
+        return run_ipmitool(
+            host.get("bmc_ip"), host.get("bmc_user_name"), password,
+            "chassis", "bootdev", "disk") or run_ipmitool(
+                host.get("bmc_ip"), host.get("bmc_user_name"), password,
+                "power", "off")

@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
-from cobbled.conf.constant import InstallCons
+from cobbled.conf.constant import HostCons, InstallCons
 from cobbled.database.table import InstallationCleanup, RawHost
 from cobbled.install_manager.configuration import (
     CobblerInstallationConfiguration,
@@ -200,6 +200,102 @@ class InstallationLifecycle:
             raise InstallationConflict("主机不存在")
         self.finish(host.host_id, round_id, succeeded=succeeded, host_ip=host_ip,
                     verify_source=not succeeded or bmc_ip is None)
+
+    def cancel(self, host_id, expected_round_id=None):
+        """主动终止装机中主机：事务内置 status=4 并入队清理，返回主机快照。"""
+        try:
+            host = self._host(host_id)
+            if host is None:
+                raise InstallationConflict(HostCons.CHECK_HOST_EXITS_TIPS)
+            task = self._cleanup(host_id)
+            if host.status != 3:
+                raise InstallationConflict(InstallCons.CANCEL_HOST_NOT_INSTALLING_TIPS)
+            if not host.installation_round:
+                raise InstallationConflict(InstallCons.CANCEL_LEGACY_ROUND_MISSING_TIPS)
+            if expected_round_id and host.installation_round != expected_round_id:
+                raise InstallationConflict("安装轮次缺失或不匹配")
+            if task is not None and task.round_id != host.installation_round:
+                raise InstallationConflict("清理任务与安装轮次不匹配")
+
+            host.status = 4
+            if task is None:
+                self.session.add(InstallationCleanup(
+                    host_id=host_id,
+                    round_id=host.installation_round,
+                    system_name=host.installation_system,
+                    state="pending",
+                    failures=0,
+                    next_attempt_at=self.clock(),
+                ))
+            snapshot = {
+                "host_id": host.host_id,
+                "host_name": host.host_name,
+                "bmc_ip": host.bmc_ip,
+                "bmc_user_name": host.bmc_user_name,
+                "bmc_passwd": host.bmc_passwd,
+                "host_ip": host.host_ip,
+                "installation_round": host.installation_round,
+            }
+            self.session.commit()
+            return snapshot
+        except Exception:
+            self.session.rollback()
+            raise
+
+    def clean_host(self, host_id, connect_cobbler):
+        """立即尝试清理单台主机的远端 Cobbler 配置，不在远端 RPC 期间持有数据库行锁。
+
+        拆分为三阶段：短事务读取待清理任务快照 -> 锁外执行 Cobbler 清理 ->
+        短事务按既定加锁顺序复核轮次与状态并回写结果。清理期间任务仍保持
+        pending，因此 begin() 仍会阻止并发重装，同时不阻塞并发 /cobbler/notify。
+        """
+        task = (self.session.query(InstallationCleanup)
+                .filter_by(host_id=host_id).populate_existing().one_or_none())
+        if task is None:
+            self.session.rollback()
+            return "done", None
+        if task.state != "pending":
+            result = (task.state, task.last_error)
+            self.session.rollback()
+            return result
+        round_id = task.round_id
+        system_name = task.system_name
+        self.session.rollback()
+
+        config_error = None
+        try:
+            CobblerInstallationConfiguration.clean_system(connect_cobbler, system_name)
+        except InstallationConfigurationError as error:
+            config_error = error
+
+        try:
+            self._host(host_id)
+            task = self._cleanup(host_id)
+            if task is None:
+                self.session.rollback()
+                return "done", None
+            if task.round_id != round_id or task.state != "pending":
+                result = (task.state, task.last_error)
+                self.session.rollback()
+                return result
+            if config_error is not None:
+                task.failures += 1
+                delay = min(300 * (2 ** min(task.failures - 1, 3)), 1800)
+                task.next_attempt_at = self.clock() + timedelta(seconds=delay)
+                task.last_error = config_error.cleanup_summary
+                LOGGER.warning("Installation cleanup failed for host %s, round %s (%s)",
+                               host_id, task.round_id, config_error.error_type)
+                result = ("pending", task.last_error)
+            else:
+                task.state = "done"
+                task.next_attempt_at = None
+                task.last_error = None
+                result = ("done", None)
+            self.session.commit()
+            return result
+        except Exception:
+            self.session.rollback()
+            raise
 
     def clean_due(self, connect_cobbler, limit=100):
         now = self.clock()

@@ -54,6 +54,11 @@ class TestUrlModule(unittest.TestCase):
         self.assertEqual(len(SPECIFIC_URLS["HEALTH_URLS"]), 1)
         self.assertEqual(SPECIFIC_URLS["HEALTH_URLS"][0][1], "/cobbler/health")
 
+    def test_auto_install_urls_contains_cancel_install(self):
+        """Test AUTO_INSTALL_URLS includes /cobbler/cancelInstall."""
+        routes = [route for _, route in SPECIFIC_URLS["AUTO_INSTALL_URLS"]]
+        self.assertIn("/cobbler/cancelInstall", routes)
+
     def test_url_entries_are_tuples(self):
         """Test URL entries are (view_class, route) tuples."""
         for url_list in SPECIFIC_URLS.values():

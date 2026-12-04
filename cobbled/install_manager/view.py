@@ -31,7 +31,11 @@ from cobbled.conf import configuration
 from cobbled.conf.constant import HostCons, InstallCons
 from cobbled.database.host import HostProxy
 from cobbled.install_manager.power import IPMIPower
-from cobbled.install_manager.workflow import InstallationSettings, InstallationWorkflow
+from cobbled.install_manager.workflow import (
+    CancelInstallationWorkflow,
+    InstallationSettings,
+    InstallationWorkflow,
+)
 from cobbled.log.log import LOGGER
 from cobbled.server.remote import RemoteServer
 from cobbled.util.request_util import JsonObjectResource
@@ -124,6 +128,35 @@ class AutoInstall(JsonObjectResource):
             host_list=host_list, ks_name=ks_name, iso_name=iso_name, arch=arch,
             script_name=script_name, install_rpm=install_rpm, gateway=requested_gateway,
             reuse_host_ip=True if reuse_host_ip is None else reuse_host_ip,
+        )
+        return ResUtil.success_or_failed(result.code, result.msg, result.data)
+
+
+class CancelInstall(JsonObjectResource):
+    """
+    Interface for cancelling ongoing os installations.
+    Restful API: POST
+    """
+
+    def post(self):
+        host_list = request.json.get("host_list")
+        power_action = request.json.get("power_action")
+
+        check_result = (
+            InstallChecker.check_cancel_host_list(host_list)
+            or InstallChecker.check_power_action(power_action)
+        )
+        if check_result:
+            return check_result
+
+        workflow = CancelInstallationWorkflow(
+            connect_cobbler=lambda: RemoteServer(timeout=30).get_remote_server(),
+            host_store=HostProxy,
+            power=IPMIPower(),
+        )
+        result = workflow.run(
+            host_list=host_list,
+            power_action="none" if power_action is None else power_action,
         )
         return ResUtil.success_or_failed(result.code, result.msg, result.data)
 

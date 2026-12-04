@@ -344,6 +344,154 @@ class InstallationWorkflow:
         return InstallationResult(code, msg, result_list)
 
 
+_CANCEL_POWER_HANDLERS = {
+    "boot_disk": ("set_boot_disk", InstallCons.CANCEL_IPMI_BOOT_DISK_FAILED_TIPS),
+    "power_off": ("power_off", InstallCons.CANCEL_IPMI_POWER_OFF_FAILED_TIPS),
+}
+
+
+class CancelInstallationWorkflow:
+    """取消装机编排：逐主机持久化收尾、立即尝试清理 Cobbler 并按需执行 IPMI 止损。"""
+
+    def __init__(self, connect_cobbler, host_store, power, lifecycle_factory=None):
+        self.connect_cobbler = connect_cobbler
+        self.host_store = host_store
+        self.power = power
+        self.lifecycle_factory = lifecycle_factory or InstallationLifecycle
+
+    def _locate_host(self, host_proxy, host_id, bmc_ip):
+        if host_id:
+            query_result, hosts = host_proxy.query_host_by_host_id(host_id)
+        else:
+            query_result, hosts = host_proxy.query_host_by_bmc_ip(bmc_ip)
+        if not query_result:
+            return None, HostCons.QUERY_HOST_FAILED_TIPS
+        if not hosts:
+            return None, HostCons.CHECK_HOST_EXITS_TIPS
+        db_host = hosts[0]
+        if host_id and bmc_ip and db_host.bmc_ip != bmc_ip:
+            return None, InstallCons.CANCEL_HOST_IDENTIFIER_MISMATCH_TIPS
+        return db_host, None
+
+    def _run_power_action(self, snapshot, power_action):
+        handler_spec = _CANCEL_POWER_HANDLERS.get(power_action)
+        if handler_spec is None:
+            return "skipped", None
+        method_name, failure_tip = handler_spec
+        try:
+            exit_code = getattr(self.power, method_name)(snapshot)
+        except Exception:
+            LOGGER.exception("Failed to execute IPMI %s for host %s",
+                             power_action, snapshot["host_id"])
+            return "failed", failure_tip
+        if exit_code:
+            return "failed", failure_tip
+        return "succeed", None
+
+    def run(self, *, host_list, power_action="none"):
+        LOGGER.info("start to cancel install")
+        code = 200
+        msg = InstallCons.CANCEL_INSTALL_SUCCESS_TIPS
+        result_list = []
+        cobbler_unavailable_error = None
+
+        def connect_cobbler_for_batch():
+            nonlocal cobbler_unavailable_error
+            try:
+                return self.connect_cobbler()
+            except Exception as error:
+                cobbler_unavailable_error = (
+                    f"连接 Cobbler失败（{type(error).__name__}），等待重试"
+                )
+                raise
+
+        try:
+            with self.host_store() as host_proxy:
+                lifecycle = self.lifecycle_factory(host_proxy.session)
+                for item in host_list:
+                    raw_host_id = item.get("host_id")
+                    host_id = raw_host_id.strip() if isinstance(raw_host_id, str) and raw_host_id else None
+                    bmc_ip = item.get("bmc_ip") or None
+                    round_id = item.get("installation_round") or None
+
+                    entry = {
+                        "host_id": host_id or "",
+                        "bmc_ip": bmc_ip or "",
+                        "host_name": "",
+                        "host_ip": None,
+                        "installation_round": round_id or "",
+                        "result": "failed",
+                        "reason": "",
+                        "cleanup_state": "",
+                        "power_action": power_action,
+                        "power_action_result": "skipped",
+                        "warning": "",
+                    }
+                    result_list.append(entry)
+
+                    db_host, locate_error = self._locate_host(host_proxy, host_id, bmc_ip)
+                    if locate_error:
+                        entry["reason"] = locate_error
+                        continue
+
+                    entry["host_id"] = db_host.host_id
+                    entry["bmc_ip"] = db_host.bmc_ip
+                    entry["host_name"] = db_host.host_name
+                    entry["host_ip"] = db_host.host_ip
+                    if db_host.installation_round:
+                        entry["installation_round"] = db_host.installation_round
+
+                    try:
+                        snapshot = lifecycle.cancel(db_host.host_id, expected_round_id=round_id)
+                    except InstallationConflict as error:
+                        entry["reason"] = str(error)
+                        continue
+                    except Exception:
+                        LOGGER.exception("Failed to cancel installation for host %s", db_host.host_id)
+                        entry["reason"] = HostCons.UPDATE_HOST_FAILED_TIPS
+                        continue
+
+                    entry["host_id"] = snapshot["host_id"]
+                    entry["bmc_ip"] = snapshot["bmc_ip"]
+                    entry["host_name"] = snapshot["host_name"]
+                    entry["host_ip"] = snapshot["host_ip"]
+                    entry["installation_round"] = snapshot["installation_round"]
+                    entry["result"] = "succeed"
+
+                    warnings = []
+                    if cobbler_unavailable_error is not None:
+                        cleanup_state = "pending"
+                        cleanup_error = cobbler_unavailable_error
+                    else:
+                        try:
+                            cleanup_state, cleanup_error = lifecycle.clean_host(
+                                snapshot["host_id"], connect_cobbler_for_batch)
+                        except Exception:
+                            LOGGER.exception("Immediate cleanup failed unexpectedly for host %s",
+                                             snapshot["host_id"])
+                            cleanup_state = "pending"
+                            cleanup_error = InstallCons.COBBLER_SYSTEM_TIPS
+                    entry["cleanup_state"] = cleanup_state
+                    if cleanup_error:
+                        warnings.append(cleanup_error)
+
+                    power_result, power_warning = self._run_power_action(snapshot, power_action)
+                    entry["power_action_result"] = power_result
+                    if power_warning:
+                        warnings.append(power_warning)
+                    entry["warning"] = "; ".join(warnings)
+        except Exception as error:
+            LOGGER.exception("Failed to cancel install: %s", error)
+            code = 400
+            msg = InstallCons.CANCEL_INSTALL_FAILED_TIPS
+            for entry in result_list:
+                if entry.get("result") == "failed" and not entry.get("reason"):
+                    entry["reason"] = msg
+
+        LOGGER.info("end to cancel install")
+        return InstallationResult(code, msg, result_list)
+
+
 _LEGACY_PXE_VALUE_ARGUMENT = re.compile(r"(?<!\S)(ks|repo)=")
 _LEGACY_PXE_FLAG_ARGUMENT = re.compile(r"(?<!\S)kssendmac(?=\s|$)")
 _ROOTPW_COMMAND = re.compile(r"^\s*rootpw(?=\s|$)")
