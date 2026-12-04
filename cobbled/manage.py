@@ -79,6 +79,7 @@ app.config.from_object(SchedulerConfig())
 scheduler = APScheduler()
 # 将调度器对象与Flask应用程序实例(app)相关联
 scheduler.init_app(app)
+app.apscheduler = scheduler
 scheduler.start()
 
 if __name__ == "__main__":

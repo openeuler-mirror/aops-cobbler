@@ -31,6 +31,7 @@ class TestUrlModule(unittest.TestCase):
         self.assertIn("AUTO_INSTALL_URLS", SPECIFIC_URLS)
         self.assertIn("HOST_URLS", SPECIFIC_URLS)
         self.assertIn("SCRIPT_URLS", SPECIFIC_URLS)
+        self.assertIn("HEALTH_URLS", SPECIFIC_URLS)
 
     def test_iso_urls_count(self):
         """Test ISO_URLS has 3 entries."""
@@ -47,6 +48,11 @@ class TestUrlModule(unittest.TestCase):
     def test_script_urls_count(self):
         """Test SCRIPT_URLS has 3 entries."""
         self.assertEqual(len(SPECIFIC_URLS["SCRIPT_URLS"]), 3)
+
+    def test_health_urls_count(self):
+        """Test HEALTH_URLS has 1 entry for /cobbler/health."""
+        self.assertEqual(len(SPECIFIC_URLS["HEALTH_URLS"]), 1)
+        self.assertEqual(SPECIFIC_URLS["HEALTH_URLS"][0][1], "/cobbler/health")
 
     def test_url_entries_are_tuples(self):
         """Test URL entries are (view_class, route) tuples."""

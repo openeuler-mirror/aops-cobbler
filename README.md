@@ -145,22 +145,22 @@ sudo ss -lntp | grep ':8888'
 
 ## 服务验证
 
-将地址和端口替换为配置中的监听地址。以下只读接口返回主机导入 CSV 模板：
+将地址和端口替换为配置中的监听地址。推荐使用只读健康检查与运行环境自检接口验证服务及依赖状态：
+
+```bash
+curl --fail-with-body --include \
+  http://127.0.0.1:8888/cobbler/health
+```
+
+- **全量自检**（默认 `mode=full`）：校验进程存活、MySQL 连通与核心表（`raw_host`、`installation_cleanup`）、Cobbler XML-RPC 连通与凭据、关键目录（ISO / KS / 脚本 / 安装日志）权限、外部工具（`ipmitool`、`ksvalidator`）以及后台定时调度器状态。`ok` 与 `degraded` 返回 HTTP `200`，核心依赖异常（`unhealthy`）返回 HTTP `503`。默认带 5 秒进程内结果缓存，排障时可追加 `?refresh=1` 强制实时探测。
+- **轻量存活探针**（`?mode=live`）：仅验证 API 进程和路由存活，不访问数据库或 Cobbler，适合 systemd、Docker 或 Kubernetes `livenessProbe` 高频调用：
 
 ```bash
 curl --fail --show-error --include \
-  http://127.0.0.1:8888/cobbler/getHostTemplateFile
+  "http://127.0.0.1:8888/cobbler/health?mode=live"
 ```
 
-预期返回 HTTP `200`，响应头包含 `Content-Disposition: attachment; filename=template.csv`，正文第一行为：
-
-```text
-host_name,host_mac,bmc_ip,bmc_user_name,bmc_passwd
-```
-
-这一步只验证 API 进程和路由可用，不验证数据库、Cobbler 或完整装机链路。根路径 `/` 没有注册页面，返回 `404` 不代表服务未启动。
-
-进一步验证时，可调用主机查询接口检查数据库访问、调用 ISO 查询接口检查 Cobbler 访问，并检查响应体中的业务结果。全部接口的请求参数、响应格式及状态说明见 [REST API 文档](./docs/api.md)；路由常量与注册关系分别定义在 [cobbled/conf/constant.py](./cobbled/conf/constant.py) 与 [cobbled/url.py](./cobbled/url.py)。
+根路径 `/` 没有注册页面，返回 `404` 不代表服务未启动。如需下载主机批量导入 CSV 模板，可调用只读接口 `GET /cobbler/getHostTemplateFile`。全部接口的请求参数、响应格式及状态说明见 [REST API 文档](./docs/api.md)；路由常量与注册关系分别定义在 [cobbled/conf/constant.py](./cobbled/conf/constant.py) 与 [cobbled/url.py](./cobbled/url.py)。
 
 ## 容器部署示例
 

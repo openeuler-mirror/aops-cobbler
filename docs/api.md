@@ -18,7 +18,7 @@
 2. **`multipart/form-data`（表单文件上传）**：
    - `POST /cobbler/uploadISO`：文件字段名为 `file`。
    - `POST /cobbler/uploadScript`：文件字段名为 `script_file`。
-3. **无请求体（`GET`）**：`GET /cobbler/queryISO`、`GET /cobbler/getHostTemplateFile`。
+3. **无请求体（`GET`）**：`GET /cobbler/queryISO`、`GET /cobbler/getHostTemplateFile`、`GET /cobbler/health`。
 
 ### 响应格式差异
 
@@ -95,6 +95,7 @@
 | 自动装机 | `POST` | `/cobbler/autoInstall` | `application/json` | 标准 JSON（部分成功） | 为一批主机发起自动装机 |
 | 自动装机 | `POST` | `/cobbler/notify` | `application/json` | 标准 JSON | 接收装机完成/失败回调通知 |
 | 自动装机 | `POST` | `/cobbler/downloadLogFile` | `application/json` | ZIP 文件流 / JSON | 打包下载单台主机的安装日志 |
+| 系统运维 | `GET` | `/cobbler/health` | 无 | 标准 JSON | 服务存活检查与运行环境自检 |
 
 ---
 
@@ -555,4 +556,93 @@ curl --fail-with-body -X POST -H "Content-Type: application/json" \
   -d '{"log_file_name":"node-01-d201d50c-f9cc-40d6-912c-1e62d8ffbcb8"}' \
   -o node-01.zip \
   http://127.0.0.1:8888/cobbler/downloadLogFile
+```
+
+---
+
+### 六、健康检查与自检
+
+#### 20. 健康检查与运行环境自检：`GET /cobbler/health`
+
+只读检查服务存活状态及关键运行依赖健康度，供 systemd、Docker/K8s 探针及运维排障使用。接口不写入临时文件，且响应内容严格脱敏（不返回账号密码、连接串、配置 URL、文件系统绝对路径或异常堆栈）。
+
+- **查询参数**：
+  - `mode`（string，可选，默认 `full`）：
+    - `full`：执行全量自检（MySQL、Cobbler XML-RPC、关键目录、外部工具、后台定时调度器）。
+    - `live`：仅验证进程与路由存活，不访问外部依赖，始终返回 HTTP `200`。
+  - `refresh`（string，可选，默认 `false`）：仅在 `mode=full` 时生效；传 `1` 或 `true` 时绕过 5 秒进程内缓存，强制立即探测并刷新缓存（传 `0`/`false`/留空则优先命中 5 秒缓存及并发合并）。
+- **检查项与分级规则**：
+  - `mysql`（必需）：连通性校验 + `raw_host` / `installation_cleanup` 表可读性校验（`LIMIT 0`），连接、读写及连接池获取超时均为 3 秒；异常判 `unhealthy`。
+  - `cobbler`（必需）：超时 3 秒执行 XML-RPC 连接与凭据登录；异常判 `unhealthy`。
+  - `directories`（纯只读元数据校验 `isdir`、`R/W/X` 权限及只读挂载标记）：
+    - `iso`（`[iso] upload_dir`）、`ks`（`[ks] http_dir/ks`）、`script`（`[script] script_dir`）为必需，异常判 `unhealthy`。
+    - `install_log`（`[host] os_install_log_dir`）为非必需，异常判 `degraded`。
+  - `tools`（`PATH` 查找）：
+    - `ipmitool`：当 `[host] check_bmc_connection` 为 `1` 时缺失判 `unhealthy`；为 `0` 时缺失判 `degraded`。
+    - `ksvalidator`：缺失判 `degraded`。
+  - `scheduler`（必需）：校验当前进程内 `APScheduler` 已初始化、处于运行状态且周期任务 `id="1000"` 存在且未暂停；异常判 `unhealthy`。
+- **响应状态码**：
+  - `200`：`data.status` 为 `ok`（`Service is healthy.`）或 `degraded`（`Service is degraded.`）。
+  - `503`：`data.status` 为 `unhealthy`（`Service is unhealthy.`）。
+  - `400`：`mode` 或 `refresh` 参数值非法。
+
+```bash
+# 全量自检（默认 5 秒缓存，排障可追加 ?refresh=1）
+curl --fail-with-body http://127.0.0.1:8888/cobbler/health
+
+# 轻量存活探针（适合高频 livenessProbe）
+curl -s "http://127.0.0.1:8888/cobbler/health?mode=live"
+```
+
+```json
+{
+  "code": 200,
+  "msg": "Service is healthy.",
+  "data": {
+    "status": "ok",
+    "mode": "full",
+    "timestamp": "2026-11-27T02:20:00Z",
+    "cached": false,
+    "checks": {
+      "mysql": {
+        "status": "ok",
+        "required": true,
+        "latency_ms": 4,
+        "tables": {
+          "raw_host": true,
+          "installation_cleanup": true
+        }
+      },
+      "cobbler": {
+        "status": "ok",
+        "required": true,
+        "latency_ms": 18
+      },
+      "directories": {
+        "status": "ok",
+        "items": {
+          "iso": {"status": "ok", "required": true},
+          "ks": {"status": "ok", "required": true},
+          "script": {"status": "ok", "required": true},
+          "install_log": {"status": "ok", "required": false}
+        }
+      },
+      "tools": {
+        "status": "ok",
+        "items": {
+          "ipmitool": {"status": "ok", "required": true, "available": true},
+          "ksvalidator": {"status": "ok", "required": false, "available": true}
+        }
+      },
+      "scheduler": {
+        "status": "ok",
+        "required": true,
+        "running": true,
+        "job_id": "1000",
+        "job_present": true,
+        "next_run_time": "2026-11-27T10:25:00+08:00"
+      }
+    }
+  }
+}
 ```

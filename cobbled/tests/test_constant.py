@@ -48,6 +48,10 @@ class TestRouteCons(unittest.TestCase):
         """Test UPLOAD_SCRIPT route."""
         self.assertEqual(RouteCons.UPLOAD_SCRIPT, "/cobbler/uploadScript")
 
+    def test_health(self):
+        """Test HEALTH route."""
+        self.assertEqual(RouteCons.HEALTH, "/cobbler/health")
+
 
 class TestHostCons(unittest.TestCase):
     """Tests for HostCons constants."""
