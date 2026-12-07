@@ -240,7 +240,10 @@ class QueryHosts(JsonObjectResource):
         # 校验请求参数
         page_no = request.json.get("page_no")
         page_size = request.json.get("page_size")
-        check_result = HostChecker.check_page_no_and_page_size(page_no, page_size)
+        check_result = (
+            HostChecker.check_page_no_and_page_size(page_no, page_size)
+            or HostChecker.check_query_filters(request.json)
+        )
         if check_result:
             return check_result
 

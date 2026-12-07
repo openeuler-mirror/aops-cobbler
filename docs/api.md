@@ -399,6 +399,12 @@ curl -s -X POST -H "Content-Type: application/json" \
   - `host_id`（string，可选）：精确匹配 `host_id`。
   - `host_name`（string，可选）：精确匹配 `host_name`。
   - `bmc_ip`（string，可选）：精确匹配 `bmc_ip`。
+  - `host_ip`（string，可选）：精确匹配 `host_ip`。
+  - `host_mac`（string，可选）：大小写不敏感精确匹配 `host_mac`（不自动转换 `:` 与 `-` 分隔符）。
+  - `status`（int | array\<int\>，可选）：按主机状态精确过滤，允许值为 `0`–`4`（单值或列表；列表最多 `100` 项，列表内取 `OR`）。
+  - `cleanup_state`（string | array\<string\>，可选）：按安装收尾清理状态过滤（对应响应中的 `cleanup.state` 字段），允许值为 `"none"`、`"pending"`、`"done"`（单值或列表；列表最多 `100` 项，列表内取 `OR`）。
+  - `keyword`（string，可选）：统一模糊搜索关键词；去除首尾空白后长度不超过 `128` 字符，在 `host_name`、`bmc_ip`、`host_ip`、`host_mac` 四个字段上执行大小写不敏感子串 `OR` 匹配（自动转义 LIKE 通配符）。
+  - **组合与空值语义**：多个过滤字段之间取 `AND`。任一过滤字段缺失、为 `null`、`""` 或 `[]` 时均视为忽略该过滤项；`keyword` 为纯空白字符串时也视为忽略。空值豁免仅作用于整个字段，列表元素必须逐项合法。
 - **响应**：
   - `200`：`data` 包含 `host_infos`（array）、`total_count`（int）、`total_page`（int）。其中 `host_infos` 每项包含以下字段：
     - `host_id`（string）
@@ -416,11 +422,17 @@ curl -s -X POST -H "Content-Type: application/json" \
     - `created_time`（string | null）：ISO-8601 时间字符串。
     - `status`（int）：`0`–`4`。
     - `host_mac`（string）
-  - `400`：分页参数非法或查询失败。
+  - `400`：分页参数非法、过滤参数类型/枚举/长度非法（如非法 `status`/`cleanup_state`、`keyword` 超长、列表超过 100 项或含非法元素）或数据库查询失败。
 
 ```bash
+# 基础分页查询
 curl -s -X POST -H "Content-Type: application/json" \
   -d '{"page_no":1,"page_size":10}' \
+  http://127.0.0.1:8888/cobbler/queryHosts
+
+# 组合条件过滤（按状态、清理状态与模糊关键词）
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"page_no":1,"page_size":20,"status":[0,4],"cleanup_state":["none","pending"],"keyword":"node"}' \
   http://127.0.0.1:8888/cobbler/queryHosts
 ```
 

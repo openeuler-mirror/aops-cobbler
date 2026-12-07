@@ -19,13 +19,14 @@ Description:
 
 import math
 
-from sqlalchemy import and_, asc, or_
+from sqlalchemy import and_, asc, exists, func, or_
 from sqlalchemy.exc import SQLAlchemyError
 
 from cobbled.database.proxy import MysqlProxy
 from cobbled.database.table import RawHost, InstallationCleanup
 from cobbled.log.log import LOGGER
 from cobbled.util.aes_util import AesUtil
+from cobbled.util.validate_util import is_empty_query_filter
 
 
 # Client-writable columns for a host. created_time and update_time are excluded
@@ -110,6 +111,64 @@ class HostProxy(MysqlProxy):
         """
         return self.add_batch(host_list)
 
+    @staticmethod
+    def _build_query_host_filters(params: dict) -> list:
+        filters = []
+        for field, column in (
+            ("host_id", RawHost.host_id),
+            ("host_name", RawHost.host_name),
+            ("bmc_ip", RawHost.bmc_ip),
+            ("host_ip", RawHost.host_ip),
+        ):
+            value = params.get(field)
+            if not is_empty_query_filter(value):
+                filters.append(column == value)
+
+        host_mac = params.get("host_mac")
+        if not is_empty_query_filter(host_mac):
+            filters.append(func.lower(RawHost.host_mac) == host_mac.lower())
+
+        status = params.get("status")
+        if not is_empty_query_filter(status):
+            items = status if isinstance(status, list) else [status]
+            statuses = list(dict.fromkeys(items))
+            filters.append(RawHost.status.in_(statuses))
+
+        cleanup_state = params.get("cleanup_state")
+        if not is_empty_query_filter(cleanup_state):
+            items = cleanup_state if isinstance(cleanup_state, list) else [cleanup_state]
+            states = list(dict.fromkeys(items))
+            cleanup_conditions = []
+            if "none" in states:
+                cleanup_conditions.append(
+                    ~exists().where(InstallationCleanup.host_id == RawHost.host_id)
+                )
+            row_states = [state for state in states if state != "none"]
+            if row_states:
+                cleanup_conditions.append(
+                    exists().where(and_(
+                        InstallationCleanup.host_id == RawHost.host_id,
+                        InstallationCleanup.state.in_(row_states),
+                    ))
+                )
+            if len(cleanup_conditions) == 1:
+                filters.append(cleanup_conditions[0])
+            elif cleanup_conditions:
+                filters.append(or_(*cleanup_conditions))
+
+        keyword = params.get("keyword")
+        if isinstance(keyword, str):
+            trimmed = keyword.strip()
+            if trimmed:
+                filters.append(or_(
+                    RawHost.host_name.icontains(trimmed, autoescape=True, escape="!"),
+                    RawHost.bmc_ip.icontains(trimmed, autoescape=True, escape="!"),
+                    RawHost.host_ip.icontains(trimmed, autoescape=True, escape="!"),
+                    RawHost.host_mac.icontains(trimmed, autoescape=True, escape="!"),
+                ))
+
+        return filters
+
     def query_hosts(self, params: dict):
         """
         Query hosts from table
@@ -120,16 +179,11 @@ class HostProxy(MysqlProxy):
         Returns:
             bool: query succeed or fail
         """
-        host_id = params.get("host_id")
-        host_name = params.get("host_name")
-        bmc_ip = params.get("bmc_ip")
         page_no = int(params.get("page_no"))
         page_size = int(params.get("page_size"))
         result = {"host_infos": [], "total_count": 0, "total_page": 0}
 
-        filters = {RawHost.host_id == host_id} if host_id else set()
-        filters.add(RawHost.host_name == host_name) if host_name else filters
-        filters.add(RawHost.bmc_ip == bmc_ip) if bmc_ip else filters
+        filters = self._build_query_host_filters(params)
 
         query_result, total_count = self.count(RawHost.host_id, filters)
         if not query_result or total_count == 0:

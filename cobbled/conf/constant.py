@@ -96,6 +96,12 @@ class HostCons:
     CHECK_BMC_CONNECTION_TIPS = "Check bmc connection failed."
     CHECK_PAGE_NO_TIPS = "The page_no must be an integer greater than 0."
     CHECK_PAGE_SIZE_TIPS = "The page_size must be an integer greater than 0 and less than 100."
+    QUERY_CLEANUP_STATES = ("none", "pending", "done")
+    MAX_QUERY_KEYWORD_LENGTH = 128
+    MAX_QUERY_FILTER_LIST_LENGTH = 100
+    CHECK_CLEANUP_STATE_TIPS = "The cleanup_state must be none, pending or done."
+    CHECK_QUERY_FILTER_STR_TIPS = "The query filter value must be a string."
+    CHECK_KEYWORD_TIPS = "The keyword must be a string with length less than or equal to 128."
 
 
 class ISOCons:
