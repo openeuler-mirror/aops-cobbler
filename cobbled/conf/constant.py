@@ -40,6 +40,7 @@ class RouteCons:
     DELETE_KICKSTART = "/cobbler/deleteKickstart"
 
     AUTO_INSTALL = "/cobbler/autoInstall"
+    CANCEL_INSTALL = "/cobbler/cancelInstall"
     NOTIFY = "/cobbler/notify"
     DOWNLOAD_LOG_FILE = "/cobbler/downloadLogFile"
 
@@ -135,7 +136,18 @@ class InstallCons:
     COBBLER_SYSTEM_TIPS = "cobbler remote server save system or sync dhcp failed"
 
     AUTO_INSTALL_SUCCESS_TIPS = "The os installation command have been successfully announced."
+    CANCEL_INSTALL_SUCCESS_TIPS = "The os installation cancel command has been processed."
+    CANCEL_INSTALL_FAILED_TIPS = "The os installation cancel failed."
     AUTO_INSTALL_NOTIFY_TIPS = "Notify aops-cobbler to update host info successfully."
+    CANCEL_POWER_ACTIONS = ("none", "boot_disk", "power_off")
+    CHECK_POWER_ACTION_TIPS = "The power_action must be one of none, boot_disk, power_off."
+    CHECK_CANCEL_HOST_IDENTIFIER_TIPS = "Each host must provide at least one of host_id or bmc_ip."
+    CHECK_INSTALLATION_ROUND_TIPS = "The installation_round must be a valid lowercase UUID string."
+    CANCEL_HOST_IDENTIFIER_MISMATCH_TIPS = "The host_id and bmc_ip do not refer to the same host."
+    CANCEL_HOST_NOT_INSTALLING_TIPS = "The host is not currently installing."
+    CANCEL_LEGACY_ROUND_MISSING_TIPS = "Legacy installation without installation_round requires manual cleanup."
+    CANCEL_IPMI_BOOT_DISK_FAILED_TIPS = "Failed to set boot device to disk via IPMI."
+    CANCEL_IPMI_POWER_OFF_FAILED_TIPS = "Failed to set boot device to disk or power off via IPMI."
     MODIFY_PXE_LINUX_DEFAULT_TIPS = "Modify pxe linux default file to add inst error."
     NO_AVAILABLE_IP_LEFT_TIPS = "There are no available IP resources left"
     CHECK_REUSE_HOST_IP_TIPS = "The reuse_host_ip must be a boolean."

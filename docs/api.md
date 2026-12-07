@@ -8,7 +8,7 @@
 
 ### 请求体格式差异
 
-1. **`application/json`（JSON 对象）**：除下方明确标注为 `multipart/form-data` 或 `GET` 之外的 15 个 `POST` 接口均要求请求体为 JSON 对象。若请求体不是合法 JSON 对象（例如数组、纯字符串或空 body），服务直接返回 HTTP `400`：
+1. **`application/json`（JSON 对象）**：除下方明确标注为 `multipart/form-data` 或 `GET` 之外的 16 个 `POST` 接口均要求请求体为 JSON 对象。若请求体不是合法 JSON 对象（例如数组、纯字符串或空 body），服务直接返回 HTTP `400`：
    ```json
    {
      "code": 400,
@@ -25,7 +25,7 @@
 > [!IMPORTANT]
 > 本服务的响应结构随接口类型而不同，调用方不可假设所有接口都返回 `{"code", "msg", "data"}`。
 
-1. **标准 JSON 包裹格式**（绝大多数写接口、`queryHosts`、`autoInstall`、`notify`）：
+1. **标准 JSON 包裹格式**（绝大多数写接口、`queryHosts`、`autoInstall`、`cancelInstall`、`notify`）：
    - HTTP 状态码与响应体中的 `code` 字段保持一致（`200` / `400` / `500`）。
    - 成功/失败结构：`{"code": <int>, "msg": "<str>"}`，部分接口附带 `"data"` 字段：`{"code": <int>, "msg": "<str>", "data": ...}`。
 2. **裸 JSON 数组**（HTTP `200`，无 `code`/`msg` 外层包裹）：
@@ -46,7 +46,7 @@
 | `1` | 已安装 | 已收到对应轮次的安装成功回调。 |
 | `2` | 已纳管 | 主机处于已纳管状态。 |
 | `3` | 装机中 | 已受理装机并预留安装轮次，正在安装或等待结果。 |
-| `4` | 安装失败 | 装机启动异常、安装后脚本主动上报失败或调度超时判失败。 |
+| `4` | 安装失败 | 装机启动异常、安装后脚本主动上报失败、人工取消装机或调度超时判失败。 |
 
 #### 清理任务状态 `cleanup.state`
 
@@ -60,7 +60,7 @@
 
 | 字段 | 校验规则 | 补充说明 |
 | --- | --- | --- |
-| `host_id` / `installation_round` | 合法 UUID 字符串（`8-4-4-4-12` 十六进制格式） | `/cobbler/notify` 的 `installation_round` 严格要求标准小写带连字符格式（`str(UUID(v)) == v`）。 |
+| `host_id` / `installation_round` | 合法 UUID 字符串（`8-4-4-4-12` 十六进制格式） | `/cobbler/notify` 与 `/cobbler/cancelInstall` 的 `installation_round` 严格要求标准小写带连字符格式（`str(UUID(v)) == v`）。 |
 | `host_name` | 1–63 个字符；按 `.` 分段后每段仅含 `[A-Za-z0-9-]`，且每段首尾不得为 `-` | 与数据库 `raw_host.host_name` 列宽一致。 |
 | `host_mac` | 48 位 MAC 地址，冒号 `:` 或连字符 `-` 分隔 | 入库与查重时统一转为小写。 |
 | `bmc_ip` / `host_ip` / `gateway` | 点分十进制 IPv4 地址（不含 CIDR 掩码） | — |
@@ -93,6 +93,7 @@
 | 主机管理 | `POST` | `/cobbler/queryHosts` | `application/json` | 标准 JSON（分页） | 分页查询裸机及清理状态 |
 | 主机管理 | `GET` | `/cobbler/getHostTemplateFile` | 无 | CSV 文件流 | 下载主机批量导入 CSV 模板 |
 | 自动装机 | `POST` | `/cobbler/autoInstall` | `application/json` | 标准 JSON（部分成功） | 为一批主机发起自动装机 |
+| 自动装机 | `POST` | `/cobbler/cancelInstall` | `application/json` | 标准 JSON（部分成功） | 批量取消/强制终止装机中主机 |
 | 自动装机 | `POST` | `/cobbler/notify` | `application/json` | 标准 JSON | 接收装机完成/失败回调通知 |
 | 自动装机 | `POST` | `/cobbler/downloadLogFile` | `application/json` | ZIP 文件流 / JSON | 打包下载单台主机的安装日志 |
 | 系统运维 | `GET` | `/cobbler/health` | 无 | 标准 JSON | 服务存活检查与运行环境自检 |
@@ -522,7 +523,60 @@ curl -s -X POST -H "Content-Type: application/json" \
 }
 ```
 
-#### 18. 装机完成/失败回调：`POST /cobbler/notify`
+#### 18. 取消/强制终止装机：`POST /cobbler/cancelInstall`
+
+主动终止处于 `status=3`（装机中）的主机安装流程。服务端先在数据库事务中将主机状态置为 `4`（安装失败，保留原有 `host_ip`）并写入待清理任务，随后立即尝试清理该主机的 Cobbler system 并同步 DHCP，最后按需在锁外尽力执行 IPMI 硬件止损。
+
+- **请求体**（JSON）：
+  - `host_list`（array\<object\>，必填）：1–100 项，每项至少包含 `host_id`（UUID 字符串）或 `bmc_ip`（IPv4 字符串）之一；若两者同时传入，必须指向数据库中的同一主机。可选包含 `installation_round`（标准小写带连字符 UUID 字符串），用于在并发重装场景下校验当前轮次，防止误取消新轮次。
+  - `power_action`（string，可选，默认 `"none"`）：取消后的可选 IPMI 硬件止损动作：
+    - `"none"`：不执行 IPMI 指令（`power_action_result="skipped"`）。
+    - `"boot_disk"`：通过 `ipmitool chassis bootdev disk` 将下次启动项切回本地磁盘。
+    - `"power_off"`：先执行 `chassis bootdev disk`，成功后执行 `power off`（第一步失败即短路返回失败）。
+- **部分成功与容错语义**：
+  - **请求级失败（HTTP `400`）**：`host_list` 为空或超长、单项缺少 `host_id`/`bmc_ip`、字段类型或格式非法、或 `power_action` 不在允许枚举内。
+  - **逐主机结果（HTTP `200`）**：单台主机不存在、`host_id` 与 `bmc_ip` 不一致、主机非 `status=3`、遗留无 `installation_round` 记录或 `installation_round` 不匹配时，仅该项记 `result="failed"` 与 `reason`，不中断同批其他主机。
+  - **立即清理 + 后台兜底**：数据库取消事务提交后立即尝试清理 Cobbler 配置。成功时 `cleanup_state="done"`，操作员可立即重新调用 `/cobbler/autoInstall`；若 Cobbler 暂不可达，取消仍成功且 `cleanup_state="pending"`，由后台定时任务重试清理。
+  - **IPMI 尽力执行与响应脱敏**：IPMI 失败或抛异常不回滚数据库状态与清理任务，而是返回 `power_action_result="failed"` 并在 `warning` 中提示人工介入。每台主机结果均**不包含** `bmc_user_name`、`bmc_passwd` 等凭据字段。
+
+```bash
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{
+    "host_list": [
+      {
+        "host_id": "d201d50c-f9cc-40d6-912c-1e62d8ffbcb8",
+        "bmc_ip": "10.10.10.1",
+        "installation_round": "38642f8d-e9c5-4357-b241-89e73ce1e510"
+      }
+    ],
+    "power_action": "boot_disk"
+  }' \
+  http://127.0.0.1:8888/cobbler/cancelInstall
+```
+
+```json
+{
+  "code": 200,
+  "msg": "The os installation cancel command has been processed.",
+  "data": [
+    {
+      "host_id": "d201d50c-f9cc-40d6-912c-1e62d8ffbcb8",
+      "bmc_ip": "10.10.10.1",
+      "host_name": "node-01",
+      "host_ip": "10.10.192.210",
+      "installation_round": "38642f8d-e9c5-4357-b241-89e73ce1e510",
+      "result": "succeed",
+      "reason": "",
+      "cleanup_state": "done",
+      "power_action": "boot_disk",
+      "power_action_result": "succeed",
+      "warning": ""
+    }
+  ]
+}
+```
+
+#### 19. 装机完成/失败回调：`POST /cobbler/notify`
 
 由目标主机安装后脚本（`/opt/aops/script/after_os_installed.sh`）在 Kickstart `%post` 阶段调用，通知本服务该安装轮次的最终结果。
 
@@ -547,7 +601,7 @@ curl -s -X POST -H "Content-Type: application/json" \
   http://127.0.0.1:8888/cobbler/notify
 ```
 
-#### 19. 下载装机日志：`POST /cobbler/downloadLogFile`
+#### 20. 下载装机日志：`POST /cobbler/downloadLogFile`
 
 从 `[host] os_install_log_dir` 读取指定主机的安装日志，在内存中打包为 `.zip` 后下载。
 
@@ -568,7 +622,7 @@ curl --fail-with-body -X POST -H "Content-Type: application/json" \
 
 ### 六、健康检查与自检
 
-#### 20. 健康检查与运行环境自检：`GET /cobbler/health`
+#### 21. 健康检查与运行环境自检：`GET /cobbler/health`
 
 只读检查服务存活状态及关键运行依赖健康度，供 systemd、Docker/K8s 探针及运维排障使用。接口不写入临时文件，且响应内容严格脱敏（不返回账号密码、连接串、配置 URL、文件系统绝对路径或异常堆栈）。
 

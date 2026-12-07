@@ -39,6 +39,26 @@ class TestIPMIPower(unittest.TestCase):
                     calls.append(call("192.0.2.1", "test", "password", "power", "reset"))
                 self.assertEqual(command.call_args_list, calls)
 
+    def test_set_boot_disk_invokes_bootdev_disk(self):
+        for code in (0, 1):
+            with self.subTest(code=code), \
+                    patch.object(power.AesUtil, "decrypt", return_value="password"), \
+                    patch.object(power, "run_ipmitool", return_value=code) as command:
+                self.assertEqual(self.power.set_boot_disk(self.host), code)
+                command.assert_called_once_with(
+                    "192.0.2.1", "test", "password", "chassis", "bootdev", "disk")
+
+    def test_power_off_preserves_command_order_and_stops_after_bootdev_failure(self):
+        for codes, expected in (([0, 0], 0), ([1], 1), ([0, 1], 1)):
+            with self.subTest(codes=codes), \
+                    patch.object(power.AesUtil, "decrypt", return_value="password"), \
+                    patch.object(power, "run_ipmitool", side_effect=codes) as command:
+                self.assertEqual(self.power.power_off(self.host), expected)
+                calls = [call("192.0.2.1", "test", "password", "chassis", "bootdev", "disk")]
+                if len(codes) == 2:
+                    calls.append(call("192.0.2.1", "test", "password", "power", "off"))
+                self.assertEqual(command.call_args_list, calls)
+
 
 if __name__ == "__main__":
     unittest.main()

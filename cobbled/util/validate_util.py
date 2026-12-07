@@ -145,6 +145,51 @@ class InstallChecker:
             return ResUtil.failed(InstallCons.CHECK_REUSE_HOST_IP_TIPS)
 
     @staticmethod
+    def check_power_action(power_action):
+        if power_action is None:
+            return None
+        if not isinstance(power_action, str) or power_action not in InstallCons.CANCEL_POWER_ACTIONS:
+            return ResUtil.failed(InstallCons.CHECK_POWER_ACTION_TIPS)
+
+    @staticmethod
+    def check_cancel_host_list(host_list):
+        check_result = HostChecker.check_host_list(host_list, dict)
+        if check_result:
+            return check_result
+        for host in host_list:
+            host_id = host.get("host_id")
+            bmc_ip = host.get("bmc_ip")
+            round_id = host.get("installation_round")
+
+            has_host_id = host_id not in (None, "")
+            has_bmc_ip = bmc_ip not in (None, "")
+            if not has_host_id and not has_bmc_ip:
+                return ResUtil.failed(InstallCons.CHECK_CANCEL_HOST_IDENTIFIER_TIPS)
+
+            if has_host_id:
+                if not isinstance(host_id, str):
+                    return ResUtil.failed(HostCons.CHECK_HOST_ID_TIPS)
+                check_result = HostChecker.check_host_id(host_id)
+                if check_result:
+                    return check_result
+
+            if has_bmc_ip:
+                if not isinstance(bmc_ip, str):
+                    return ResUtil.failed(HostCons.CHECK_BMC_IP_TIPS)
+                check_result = HostChecker.check_bmc_ip(bmc_ip)
+                if check_result:
+                    return check_result
+
+            if round_id not in (None, ""):
+                if not isinstance(round_id, str):
+                    return ResUtil.failed(InstallCons.CHECK_INSTALLATION_ROUND_TIPS)
+                try:
+                    if str(uuid.UUID(round_id)) != round_id:
+                        return ResUtil.failed(InstallCons.CHECK_INSTALLATION_ROUND_TIPS)
+                except (ValueError, TypeError):
+                    return ResUtil.failed(InstallCons.CHECK_INSTALLATION_ROUND_TIPS)
+
+    @staticmethod
     def check_host_list(host_list):
         check_result = HostChecker.check_host_list(host_list, dict)
         if check_result:
