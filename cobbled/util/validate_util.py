@@ -90,6 +90,10 @@ def _is_valid_mac(value):
     return isinstance(value, str) and _MAC_ADDRESS.fullmatch(value) is not None
 
 
+def is_empty_query_filter(value):
+    return value is None or value == "" or value == []
+
+
 class ISOChecker:
 
     @staticmethod
@@ -227,6 +231,45 @@ class HostChecker:
 
         if not pattern.match(str(page_size)) or int(page_size) > 100:
             return ResUtil.failed(HostCons.CHECK_PAGE_SIZE_TIPS)
+
+    @staticmethod
+    def check_query_filters(data):
+        for field in ("host_id", "host_name", "bmc_ip", "host_ip", "host_mac"):
+            value = data.get(field)
+            if is_empty_query_filter(value):
+                continue
+            if not isinstance(value, str):
+                return ResUtil.failed(HostCons.CHECK_QUERY_FILTER_STR_TIPS)
+
+        keyword = data.get("keyword")
+        if not is_empty_query_filter(keyword):
+            if not isinstance(keyword, str) or len(keyword.strip()) > HostCons.MAX_QUERY_KEYWORD_LENGTH:
+                return ResUtil.failed(HostCons.CHECK_KEYWORD_TIPS)
+
+        status = data.get("status")
+        if not is_empty_query_filter(status):
+            if isinstance(status, list):
+                if len(status) > HostCons.MAX_QUERY_FILTER_LIST_LENGTH:
+                    return ResUtil.failed(HostCons.CHECK_HOST_STATUS_TIPS)
+                for item in status:
+                    check_result = HostChecker.check_host_status(item)
+                    if check_result:
+                        return check_result
+            else:
+                check_result = HostChecker.check_host_status(status)
+                if check_result:
+                    return check_result
+
+        cleanup_state = data.get("cleanup_state")
+        if not is_empty_query_filter(cleanup_state):
+            if isinstance(cleanup_state, list):
+                if len(cleanup_state) > HostCons.MAX_QUERY_FILTER_LIST_LENGTH:
+                    return ResUtil.failed(HostCons.CHECK_CLEANUP_STATE_TIPS)
+                for item in cleanup_state:
+                    if not isinstance(item, str) or item not in HostCons.QUERY_CLEANUP_STATES:
+                        return ResUtil.failed(HostCons.CHECK_CLEANUP_STATE_TIPS)
+            elif not isinstance(cleanup_state, str) or cleanup_state not in HostCons.QUERY_CLEANUP_STATES:
+                return ResUtil.failed(HostCons.CHECK_CLEANUP_STATE_TIPS)
 
     @staticmethod
     def check_host_id(host_id):

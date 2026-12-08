@@ -14,6 +14,7 @@ Description: unit tests for QueryHosts resource in host_manager/view.py
 """
 
 import unittest
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 from flask import Flask
@@ -25,7 +26,7 @@ from sqlalchemy.pool import QueuePool
 from cobbled.conf.constant import HostCons, RouteCons
 from cobbled.database.host import HostProxy
 from cobbled.database.proxy import MysqlProxy
-from cobbled.database.table import Base, RawHost
+from cobbled.database.table import Base, InstallationCleanup, RawHost
 from cobbled.host_manager import view
 from cobbled.host_manager.view import QueryHosts
 from cobbled.util.response_util import ResUtil
@@ -356,6 +357,170 @@ class TestQueryHosts(unittest.TestCase):
             self.assertEqual(response.json["msg"], HostCons.CHECK_PAGE_SIZE_TIPS)
             mock_proxy_cls.assert_not_called()
 
+    # =========================================================================
+    # 6. 过滤参数校验 (check_query_filters)
+    # =========================================================================
+
+    def test_post_accepts_empty_filter_values(self):
+        """所有过滤字段传入 None、""、[] 以及纯空白 keyword 均视为未过滤."""
+        filter_fields = (
+            "host_id", "host_name", "bmc_ip", "host_ip",
+            "host_mac", "status", "cleanup_state", "keyword",
+        )
+        for empty_val in (None, "", []):
+            payload = self._valid_query_payload(**{field: empty_val for field in filter_fields})
+            with self.subTest(empty_val=empty_val):
+                mock_proxy = MagicMock()
+                mock_proxy.__enter__.return_value = mock_proxy
+                mock_proxy.query_hosts.return_value = (
+                    True, {"host_infos": [], "total_count": 0, "total_page": 0})
+                with patch.object(view, "HostProxy", return_value=mock_proxy):
+                    response = self.client.post(RouteCons.QUERY_HOSTS, json=payload)
+                    self.assertEqual(response.status_code, 200)
+                    mock_proxy.query_hosts.assert_called_once_with(payload)
+
+        whitespace_payload = self._valid_query_payload(keyword="   \t\n  ")
+        mock_proxy = MagicMock()
+        mock_proxy.__enter__.return_value = mock_proxy
+        mock_proxy.query_hosts.return_value = (
+            True, {"host_infos": [], "total_count": 0, "total_page": 0})
+        with patch.object(view, "HostProxy", return_value=mock_proxy):
+            response = self.client.post(RouteCons.QUERY_HOSTS, json=whitespace_payload)
+            self.assertEqual(response.status_code, 200)
+            mock_proxy.query_hosts.assert_called_once_with(whitespace_payload)
+
+    def test_post_accepts_status_zero_and_valid_lists(self):
+        """status=0 及合法单值/列表均放行."""
+        for status in (0, 4, [0], [0, 3, 4], [1] * HostCons.MAX_QUERY_FILTER_LIST_LENGTH):
+            payload = self._valid_query_payload(status=status)
+            with self.subTest(status=status if not isinstance(status, list) or len(status) <= 5 else "len=100"):
+                mock_proxy = MagicMock()
+                mock_proxy.__enter__.return_value = mock_proxy
+                mock_proxy.query_hosts.return_value = (
+                    True, {"host_infos": [], "total_count": 0, "total_page": 0})
+                with patch.object(view, "HostProxy", return_value=mock_proxy):
+                    response = self.client.post(RouteCons.QUERY_HOSTS, json=payload)
+                    self.assertEqual(response.status_code, 200)
+                    mock_proxy.query_hosts.assert_called_once_with(payload)
+
+    def test_post_rejects_invalid_status_filters(self):
+        """非法 status 单值、列表元素或超长列表返回 400 且不创建 HostProxy."""
+        invalid_statuses = (
+            False,
+            True,
+            "0",
+            1.0,
+            -1,
+            5,
+            {},
+            [0, False],
+            [None],
+            [""],
+            [[]],
+            [1, 5],
+            [0] * (HostCons.MAX_QUERY_FILTER_LIST_LENGTH + 1),
+        )
+        for status in invalid_statuses:
+            payload = self._valid_query_payload(status=status)
+            with self.subTest(status=status if not isinstance(status, list) or len(status) <= 5 else "len=101"):
+                with patch.object(view, "HostProxy") as mock_proxy_cls:
+                    response = self.client.post(RouteCons.QUERY_HOSTS, json=payload)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json["code"], 400)
+                    self.assertEqual(response.json["msg"], HostCons.CHECK_HOST_STATUS_TIPS)
+                    mock_proxy_cls.assert_not_called()
+
+    def test_post_accepts_valid_cleanup_state_filters(self):
+        """cleanup_state 合法单值及列表均放行."""
+        valid_states = (
+            "none",
+            "pending",
+            "done",
+            ["none", "pending"],
+            ["none", "pending", "done"],
+            ["pending"] * HostCons.MAX_QUERY_FILTER_LIST_LENGTH,
+        )
+        for cleanup_state in valid_states:
+            payload = self._valid_query_payload(cleanup_state=cleanup_state)
+            with self.subTest(cleanup_state=cleanup_state if not isinstance(cleanup_state, list) or len(cleanup_state) <= 5 else "len=100"):
+                mock_proxy = MagicMock()
+                mock_proxy.__enter__.return_value = mock_proxy
+                mock_proxy.query_hosts.return_value = (
+                    True, {"host_infos": [], "total_count": 0, "total_page": 0})
+                with patch.object(view, "HostProxy", return_value=mock_proxy):
+                    response = self.client.post(RouteCons.QUERY_HOSTS, json=payload)
+                    self.assertEqual(response.status_code, 200)
+                    mock_proxy.query_hosts.assert_called_once_with(payload)
+
+    def test_post_rejects_invalid_cleanup_state_filters(self):
+        """非法 cleanup_state 返回 400 且不创建 HostProxy."""
+        invalid_states = (
+            "PENDING",
+            " pending ",
+            "retrying",
+            0,
+            False,
+            {},
+            ["done", ""],
+            [None],
+            [False],
+            [[]],
+            ["pending"] * (HostCons.MAX_QUERY_FILTER_LIST_LENGTH + 1),
+        )
+        for cleanup_state in invalid_states:
+            payload = self._valid_query_payload(cleanup_state=cleanup_state)
+            with self.subTest(cleanup_state=cleanup_state if not isinstance(cleanup_state, list) or len(cleanup_state) <= 5 else "len=101"):
+                with patch.object(view, "HostProxy") as mock_proxy_cls:
+                    response = self.client.post(RouteCons.QUERY_HOSTS, json=payload)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json["code"], 400)
+                    self.assertEqual(response.json["msg"], HostCons.CHECK_CLEANUP_STATE_TIPS)
+                    mock_proxy_cls.assert_not_called()
+
+    def test_post_rejects_non_string_exact_filters(self):
+        """精确字符串过滤字段传入非字符串类型返回 400 且不创建 HostProxy."""
+        for field in ("host_id", "host_name", "bmc_ip", "host_ip", "host_mac"):
+            for invalid_value in (False, 123, ["a"], {}):
+                payload = self._valid_query_payload(**{field: invalid_value})
+                with self.subTest(field=field, value=invalid_value):
+                    with patch.object(view, "HostProxy") as mock_proxy_cls:
+                        response = self.client.post(RouteCons.QUERY_HOSTS, json=payload)
+                        self.assertEqual(response.status_code, 400)
+                        self.assertEqual(response.json["code"], 400)
+                        self.assertEqual(response.json["msg"], HostCons.CHECK_QUERY_FILTER_STR_TIPS)
+                        mock_proxy_cls.assert_not_called()
+
+    def test_post_validates_keyword_type_and_length(self):
+        """keyword 非字符串或去空白后超过 128 返回 400；128 及带首尾空白的 128 放行."""
+        for valid_keyword in ("a" * 128, "  " + "a" * 128 + "  "):
+            payload = self._valid_query_payload(keyword=valid_keyword)
+            mock_proxy = MagicMock()
+            mock_proxy.__enter__.return_value = mock_proxy
+            mock_proxy.query_hosts.return_value = (
+                True, {"host_infos": [], "total_count": 0, "total_page": 0})
+            with patch.object(view, "HostProxy", return_value=mock_proxy):
+                response = self.client.post(RouteCons.QUERY_HOSTS, json=payload)
+                self.assertEqual(response.status_code, 200)
+
+        for invalid_keyword in (False, 123, ["node"], {}, "a" * 129):
+            payload = self._valid_query_payload(keyword=invalid_keyword)
+            with self.subTest(keyword=invalid_keyword if not isinstance(invalid_keyword, str) else "len=129"):
+                with patch.object(view, "HostProxy") as mock_proxy_cls:
+                    response = self.client.post(RouteCons.QUERY_HOSTS, json=payload)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json["code"], 400)
+                    self.assertEqual(response.json["msg"], HostCons.CHECK_KEYWORD_TIPS)
+                    mock_proxy_cls.assert_not_called()
+
+    def test_post_page_validation_takes_precedence_over_filter_validation(self):
+        """分页参数非法时优先返回分页校验错误."""
+        payload = {"page_no": 0, "page_size": 10, "status": "invalid"}
+        with patch.object(view, "HostProxy") as mock_proxy_cls:
+            response = self.client.post(RouteCons.QUERY_HOSTS, json=payload)
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.json["msg"], HostCons.CHECK_PAGE_NO_TIPS)
+            mock_proxy_cls.assert_not_called()
+
 
 class TestQueryHostsIntegration(unittest.TestCase):
     """Integration tests for QueryHosts using an in-memory SQLite database."""
@@ -454,6 +619,201 @@ class TestQueryHostsIntegration(unittest.TestCase):
             self.assertEqual(response.status_code, 400)
             self.assertEqual(response.json["code"], 400)
             self.assertEqual(response.json["msg"], HostCons.QUERY_HOST_FAILED_TIPS)
+
+    def _add_cleanup(self, index, state):
+        self.proxy.session.add(InstallationCleanup(
+            host_id="123e4567-e89b-12d3-a456-%012d" % index,
+            round_id="round-%d" % index,
+            system_name="sys-%d" % index,
+            state=state,
+        ))
+        self.proxy.session.commit()
+
+    def test_integration_query_by_status(self):
+        """按 status=0、status=4 及多值 status=[3, 4] 过滤."""
+        for i, status in ((1, 0), (2, 1), (3, 3), (4, 4)):
+            self.proxy.insert(RawHost, self._make_host_data(
+                index=i, status=status, update_time=datetime(2026, 1, i, 0, 0, 0)))
+
+        res0 = self.client.post(RouteCons.QUERY_HOSTS, json={"page_no": 1, "page_size": 10, "status": 0})
+        self.assertEqual(res0.status_code, 200)
+        self.assertEqual([h["host_name"] for h in res0.json["data"]["host_infos"]], ["host-1"])
+
+        res4 = self.client.post(RouteCons.QUERY_HOSTS, json={"page_no": 1, "page_size": 10, "status": 4})
+        self.assertEqual(res4.status_code, 200)
+        self.assertEqual([h["host_name"] for h in res4.json["data"]["host_infos"]], ["host-4"])
+
+        res34 = self.client.post(RouteCons.QUERY_HOSTS, json={"page_no": 1, "page_size": 10, "status": [4, 3, 4]})
+        self.assertEqual(res34.status_code, 200)
+        self.assertEqual([h["host_name"] for h in res34.json["data"]["host_infos"]], ["host-4", "host-3"])
+
+    def test_integration_query_by_cleanup_state(self):
+        """cleanup_state 覆盖无记录/pending/done/retrying 四台主机，全选 3 项仍排除 retrying."""
+        for i in range(1, 5):
+            self.proxy.insert(RawHost, self._make_host_data(
+                index=i, update_time=datetime(2026, 1, i, 0, 0, 0)))
+        self._add_cleanup(2, "pending")
+        self._add_cleanup(3, "done")
+        self._add_cleanup(4, "retrying")
+
+        cases = (
+            ({"cleanup_state": "none"}, ["host-1"]),
+            ({"cleanup_state": "pending"}, ["host-2"]),
+            ({"cleanup_state": "done"}, ["host-3"]),
+            ({"cleanup_state": ["none", "pending"]}, ["host-2", "host-1"]),
+            ({"cleanup_state": ["none", "pending", "done"]}, ["host-3", "host-2", "host-1"]),
+            ({}, ["host-4", "host-3", "host-2", "host-1"]),
+        )
+        for extra, expected_names in cases:
+            with self.subTest(extra=extra):
+                payload = {"page_no": 1, "page_size": 10, **extra}
+                res = self.client.post(RouteCons.QUERY_HOSTS, json=payload)
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.json["data"]["total_count"], len(expected_names))
+                self.assertEqual([h["host_name"] for h in res.json["data"]["host_infos"]], expected_names)
+
+    def test_integration_query_by_host_ip_and_host_mac(self):
+        """按 host_ip 精确匹配及 host_mac 大小写不敏感匹配（不自动转换分隔符）."""
+        self.proxy.insert(RawHost, self._make_host_data(
+            index=1, host_ip="10.20.30.1", host_mac="aa:bb:cc:dd:ee:01"))
+        self.proxy.insert(RawHost, self._make_host_data(
+            index=2, host_ip="10.20.30.2", host_mac="AA:BB:CC:DD:EE:02"))
+
+        res_ip = self.client.post(RouteCons.QUERY_HOSTS, json={
+            "page_no": 1, "page_size": 10, "host_ip": "10.20.30.1"})
+        self.assertEqual([h["host_name"] for h in res_ip.json["data"]["host_infos"]], ["host-1"])
+
+        res_mac_upper_input = self.client.post(RouteCons.QUERY_HOSTS, json={
+            "page_no": 1, "page_size": 10, "host_mac": "AA:BB:CC:DD:EE:01"})
+        self.assertEqual([h["host_name"] for h in res_mac_upper_input.json["data"]["host_infos"]], ["host-1"])
+
+        res_mac_upper_db = self.client.post(RouteCons.QUERY_HOSTS, json={
+            "page_no": 1, "page_size": 10, "host_mac": "aa:bb:cc:dd:ee:02"})
+        self.assertEqual([h["host_name"] for h in res_mac_upper_db.json["data"]["host_infos"]], ["host-2"])
+
+        res_mac_hyphen = self.client.post(RouteCons.QUERY_HOSTS, json={
+            "page_no": 1, "page_size": 10, "host_mac": "aa-bb-cc-dd-ee-01"})
+        self.assertEqual(res_mac_hyphen.json["data"]["host_infos"], [])
+
+        res_long_exact = self.client.post(RouteCons.QUERY_HOSTS, json={
+            "page_no": 1, "page_size": 10, "host_name": "x" * 500})
+        self.assertEqual(res_long_exact.status_code, 200)
+        self.assertEqual(res_long_exact.json["data"], {"host_infos": [], "total_count": 0, "total_page": 0})
+
+    def test_integration_query_by_keyword_and_wildcards(self):
+        """keyword 覆盖 4 列命中、干扰行过滤、host_ip=None、以及 LIKE 通配符字面转义."""
+        self.proxy.insert(RawHost, self._make_host_data(
+            index=1, host_name="alpha-node", bmc_ip="10.0.0.1",
+            host_ip="10.1.0.1", host_mac="11:22:33:44:55:01", status=1,
+            update_time=datetime(2026, 1, 1, 0, 0, 0)))
+        self.proxy.insert(RawHost, self._make_host_data(
+            index=2, host_name="beta-box", bmc_ip="10.77.0.2",
+            host_ip="10.1.0.2", host_mac="11:22:33:44:55:02", status=1,
+            update_time=datetime(2026, 1, 2, 0, 0, 0)))
+        self.proxy.insert(RawHost, self._make_host_data(
+            index=3, host_name="gamma-box", bmc_ip="10.0.0.3",
+            host_ip="10.88.0.3", host_mac="11:22:33:44:55:03", status=1,
+            update_time=datetime(2026, 1, 3, 0, 0, 0)))
+        self.proxy.insert(RawHost, self._make_host_data(
+            index=4, host_name="delta-box", bmc_ip="10.0.0.4",
+            host_ip="10.1.0.4", host_mac="de:ad:be:ef:00:04", status=1,
+            update_time=datetime(2026, 1, 4, 0, 0, 0)))
+        self.proxy.insert(RawHost, self._make_host_data(
+            index=5, host_name="alpha-other-status", bmc_ip="10.0.0.5",
+            host_ip="10.1.0.5", host_mac="11:22:33:44:55:05", status=4,
+            update_time=datetime(2026, 1, 5, 0, 0, 0)))
+        self.proxy.insert(RawHost, self._make_host_data(
+            index=6, host_name="null-ip-node", bmc_ip="10.0.0.6",
+            host_ip=None, host_mac="11:22:33:44:55:06", status=0,
+            update_time=datetime(2026, 1, 6, 0, 0, 0)))
+        self.proxy.insert(RawHost, self._make_host_data(
+            index=7, host_name="special-100%_!\\end", bmc_ip="10.0.0.7",
+            host_ip="10.1.0.7", host_mac="11:22:33:44:55:07", status=1,
+            update_time=datetime(2026, 1, 7, 0, 0, 0)))
+        self.proxy.insert(RawHost, self._make_host_data(
+            index=8, host_name="special-1000X!end", bmc_ip="10.0.0.8",
+            host_ip="10.1.0.8", host_mac="11:22:33:44:55:08", status=1,
+            update_time=datetime(2026, 1, 8, 0, 0, 0)))
+
+        res_name = self.client.post(RouteCons.QUERY_HOSTS, json={
+            "page_no": 1, "page_size": 10, "keyword": "  ALPHA  ", "status": 1})
+        self.assertEqual([h["host_name"] for h in res_name.json["data"]["host_infos"]], ["alpha-node"])
+
+        res_bmc = self.client.post(RouteCons.QUERY_HOSTS, json={
+            "page_no": 1, "page_size": 10, "keyword": "10.77"})
+        self.assertEqual([h["host_name"] for h in res_bmc.json["data"]["host_infos"]], ["beta-box"])
+
+        res_host_ip = self.client.post(RouteCons.QUERY_HOSTS, json={
+            "page_no": 1, "page_size": 10, "keyword": "10.88"})
+        self.assertEqual([h["host_name"] for h in res_host_ip.json["data"]["host_infos"]], ["gamma-box"])
+
+        res_mac = self.client.post(RouteCons.QUERY_HOSTS, json={
+            "page_no": 1, "page_size": 10, "keyword": "AD:BE"})
+        self.assertEqual([h["host_name"] for h in res_mac.json["data"]["host_infos"]], ["delta-box"])
+
+        res_null_ip = self.client.post(RouteCons.QUERY_HOSTS, json={
+            "page_no": 1, "page_size": 10, "keyword": "null-ip"})
+        self.assertEqual([h["host_name"] for h in res_null_ip.json["data"]["host_infos"]], ["null-ip-node"])
+
+        for wildcard_kw in ("100%", "100%_", "_!", "!\\", "\\end"):
+            with self.subTest(wildcard_kw=wildcard_kw):
+                res_wild = self.client.post(RouteCons.QUERY_HOSTS, json={
+                    "page_no": 1, "page_size": 10, "keyword": wildcard_kw})
+                self.assertEqual(
+                    [h["host_name"] for h in res_wild.json["data"]["host_infos"]],
+                    ["special-100%_!\\end"])
+
+        res_no_wildcard_match = self.client.post(RouteCons.QUERY_HOSTS, json={
+            "page_no": 1, "page_size": 10, "keyword": "%"})
+        self.assertEqual(
+            [h["host_name"] for h in res_no_wildcard_match.json["data"]["host_infos"]],
+            ["special-100%_!\\end"])
+
+        res_blank_kw = self.client.post(RouteCons.QUERY_HOSTS, json={
+            "page_no": 1, "page_size": 10, "keyword": "   "})
+        self.assertEqual(res_blank_kw.json["data"]["total_count"], 8)
+
+    def test_integration_combined_filters_pagination_and_edge_pages(self):
+        """组合条件下的排序分页、无命中以及越页返回过滤后统计."""
+        for i in range(1, 5):
+            self.proxy.insert(RawHost, self._make_host_data(
+                index=i,
+                host_name="web-node-%d" % i,
+                status=4 if i <= 3 else 1,
+                update_time=datetime(2026, 1, i, 0, 0, 0),
+            ))
+        self._add_cleanup(1, "pending")
+        self._add_cleanup(2, "pending")
+        self._add_cleanup(3, "done")
+        self._add_cleanup(4, "pending")
+
+        base_filter = {
+            "status": [0, 4],
+            "cleanup_state": ["pending", "done"],
+            "keyword": "web-node",
+        }
+        p1 = self.client.post(RouteCons.QUERY_HOSTS, json={"page_no": 1, "page_size": 2, **base_filter})
+        self.assertEqual(p1.status_code, 200)
+        self.assertEqual(p1.json["data"]["total_count"], 3)
+        self.assertEqual(p1.json["data"]["total_page"], 2)
+        self.assertEqual(
+            [h["host_id"] for h in p1.json["data"]["host_infos"]],
+            ["123e4567-e89b-12d3-a456-%012d" % 3, "123e4567-e89b-12d3-a456-%012d" % 2])
+
+        p2 = self.client.post(RouteCons.QUERY_HOSTS, json={"page_no": 2, "page_size": 2, **base_filter})
+        self.assertEqual(p2.status_code, 200)
+        self.assertEqual(
+            [h["host_id"] for h in p2.json["data"]["host_infos"]],
+            ["123e4567-e89b-12d3-a456-%012d" % 1])
+
+        p_beyond = self.client.post(RouteCons.QUERY_HOSTS, json={"page_no": 5, "page_size": 2, **base_filter})
+        self.assertEqual(p_beyond.status_code, 200)
+        self.assertEqual(p_beyond.json["data"], {"host_infos": [], "total_count": 3, "total_page": 2})
+
+        p_miss = self.client.post(RouteCons.QUERY_HOSTS, json={
+            "page_no": 1, "page_size": 10, "status": 2, "keyword": "web-node"})
+        self.assertEqual(p_miss.status_code, 200)
+        self.assertEqual(p_miss.json["data"], {"host_infos": [], "total_count": 0, "total_page": 0})
 
 
 if __name__ == "__main__":

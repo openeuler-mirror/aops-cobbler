@@ -187,6 +187,44 @@ class TestHostProxyCRUD(unittest.TestCase):
                          self.host_id_of(2))
         self.assertEqual(data["host_infos"][0]["host_name"], "host-2")
 
+    def test_query_hosts_with_enhanced_filters(self):
+        """Test query_hosts filters by status, cleanup_state, host_ip, host_mac, and keyword."""
+        self.proxy.insert(RawHost, self.make_host_data(
+            index=1, host_name="db-node-1", host_ip="10.0.1.1",
+            host_mac="AA:BB:CC:DD:EE:01", status=0,
+            update_time=datetime(2026, 1, 1, 0, 0, 0)))
+        self.proxy.insert(RawHost, self.make_host_data(
+            index=2, host_name="app-node_2%", host_ip="10.0.1.2",
+            host_mac="aa:bb:cc:dd:ee:02", status=4,
+            update_time=datetime(2026, 1, 2, 0, 0, 0)))
+        self.proxy.session.add(InstallationCleanup(
+            host_id=self.host_id_of(2),
+            round_id="round-2",
+            system_name="sys-2",
+            state="pending",
+        ))
+        self.proxy.session.commit()
+
+        ok, data = self.proxy.query_hosts({"page_no": 1, "page_size": 10, "status": 0})
+        self.assertTrue(ok)
+        self.assertEqual([h["host_id"] for h in data["host_infos"]], [self.host_id_of(1)])
+
+        ok, data = self.proxy.query_hosts({
+            "page_no": 1, "page_size": 10, "host_mac": "aa:bb:cc:dd:ee:01"})
+        self.assertTrue(ok)
+        self.assertEqual([h["host_id"] for h in data["host_infos"]], [self.host_id_of(1)])
+
+        ok, data = self.proxy.query_hosts({
+            "page_no": 1, "page_size": 10, "host_ip": "10.0.1.2",
+            "status": [3, 4], "cleanup_state": "pending", "keyword": "_2%"})
+        self.assertTrue(ok)
+        self.assertEqual([h["host_id"] for h in data["host_infos"]], [self.host_id_of(2)])
+
+        ok, data = self.proxy.query_hosts({
+            "page_no": 1, "page_size": 10, "cleanup_state": "none"})
+        self.assertTrue(ok)
+        self.assertEqual([h["host_id"] for h in data["host_infos"]], [self.host_id_of(1)])
+
     def test_query_hosts_serializes_created_time_and_next_attempt_at(self):
         """Test query_hosts serializes non-null timestamps with isoformat."""
         created_time = datetime(2026, 3, 1, 12, 30, 45)
