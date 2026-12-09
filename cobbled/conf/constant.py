@@ -25,8 +25,6 @@ class ConfigCons:
     # path of manager configuration
     MANAGER_CONFIG_PATH = os.path.join(BASE_CONFIG_PATH, 'aops-cobbler.ini')
 
-    AES_KEY = "Pvopc-H5pspQVa0kRNzXEo3LntLpICjnRDbGIiHC59g="
-
 
 class RouteCons:
     # cobbler route
@@ -94,6 +92,7 @@ class HostCons:
     CHECK_BMC_PASSWD_TIPS = "The bmc passwd can not be none and length must be less than 128."
     CHECK_HOST_STATUS_TIPS = "The host status must be 0,1,2,3 or 4"
     CHECK_BMC_CONNECTION_TIPS = "Check bmc connection failed."
+    CHECK_BMC_PASSWD_DECRYPT_TIPS = "The stored BMC password cannot be decrypted; the AES key may have changed."
     CHECK_PAGE_NO_TIPS = "The page_no must be an integer greater than 0."
     CHECK_PAGE_SIZE_TIPS = "The page_size must be an integer greater than 0 and less than 100."
     QUERY_CLEANUP_STATES = ("none", "pending", "done")

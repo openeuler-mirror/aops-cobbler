@@ -82,7 +82,7 @@ class TestAutoInstallBootOrder(unittest.TestCase):
         after_script.write_text("echo 127.0.0.1 8888 s_u_b_n_e_t_m_a_s_k")
         self.bmc_check = self.stack.enter_context(patch.object(
             power.HostChecker, "bmc_connection_error", return_value=None))
-        self.stack.enter_context(patch.object(power.AesUtil, "decrypt",
+        self.stack.enter_context(patch.object(power.AesUtil, "decrypt_stored",
                                             return_value="test-password"))
         self.stack.enter_context(patch.object(power, "run_ipmitool", side_effect=self.ipmi))
         self.update_pxe = workflow.update_pxe_config_files

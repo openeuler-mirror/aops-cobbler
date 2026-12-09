@@ -71,7 +71,7 @@ class TestHostIpAllocation(unittest.TestCase):
             )
         )
         self.stack.enter_context(
-            patch.object(power.AesUtil, "decrypt", return_value="test-password")
+            patch.object(power.AesUtil, "decrypt_stored", return_value="test-password")
         )
         self.stack.enter_context(
             patch.object(power, "run_ipmitool", side_effect=self._run_ipmi)

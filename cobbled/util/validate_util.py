@@ -27,6 +27,7 @@ from cobbled.conf import configuration
 from cobbled.conf.constant import ISOCons, KsCons, HostCons, ScriptCons, InstallCons
 
 from cobbled.util.aes_util import AesUtil
+from cobbled.log.log import LOGGER
 from cobbled.util.response_util import ResUtil
 
 
@@ -342,13 +343,20 @@ class HostChecker:
             return
         bmc_ip = host.get("bmc_ip")
         bmc_user_name = host.get("bmc_user_name")
-        bmc_passwd = AesUtil.decrypt(host.get("bmc_passwd"))
+        try:
+            bmc_passwd = AesUtil.decrypt_stored(host.get("bmc_passwd"))
+        except Exception as error:
+            LOGGER.error(
+                "Failed to decrypt stored BMC password for %s: %s",
+                bmc_ip, error)
+            return HostCons.CHECK_BMC_PASSWD_DECRYPT_TIPS
         if run_ipmitool(bmc_ip, bmc_user_name, bmc_passwd, "power", "status"):
             return HostCons.CHECK_BMC_CONNECTION_TIPS
 
     @staticmethod
     def check_bmc(host):
-        return HostChecker.check_bmc_ip(host.get("bmc_ip")) or HostChecker.check_bmc_user_name(
+        return HostChecker.check_bmc_ip(host.get("bmc_ip")) or \
+                HostChecker.check_bmc_user_name(
             host.get("bmc_user_name")) or HostChecker.check_bmc_passwd(
             host.get("bmc_passwd")) or HostChecker.check_bmc_connection(host)
 

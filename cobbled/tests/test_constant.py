@@ -24,10 +24,6 @@ class TestConfigCons(unittest.TestCase):
         """Test BASE_CONFIG_PATH is a valid path."""
         self.assertIn("/etc", ConfigCons.BASE_CONFIG_PATH)
 
-    def test_aes_key_exists(self):
-        """Test AES_KEY is not empty."""
-        self.assertTrue(len(ConfigCons.AES_KEY) > 0)
-
 
 class TestRouteCons(unittest.TestCase):
     """Tests for RouteCons constants."""

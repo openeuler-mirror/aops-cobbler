@@ -26,6 +26,7 @@ from flask_restful import Api
 from cobbled.conf import configuration
 from cobbled.url import URLS
 from cobbled.log.log import LOGGER
+from cobbled.util.aes_util import ensure_production_aes_key
 
 try:
     from gevent import monkey, pywsgi
@@ -71,6 +72,13 @@ def _register_blue_point(urls):
 
 
 app = init_application(name="cobbled", settings=configuration, register_urls=URLS)
+try:
+    import uwsgi  # pylint: disable=import-error,unused-import
+except ImportError:
+    pass
+else:
+    # uWSGI imports this module directly; enforce the key gate before serving.
+    ensure_production_aes_key()
 max_content_length = configuration.iso.get("MAX_CONTENT_LENGTH")
 if not isinstance(max_content_length, int) or max_content_length <= 0:
     raise ValueError("iso.max_content_length must be a positive integer")
@@ -83,6 +91,7 @@ app.apscheduler = scheduler
 scheduler.start()
 
 if __name__ == "__main__":
+    ensure_production_aes_key()
     server = pywsgi.WSGIServer((configuration.cobbler_client.get('IP'), configuration.cobbler_client.get('PORT')),
                                app, log=app.logger)
     LOGGER.info("aops-cobbler server Successfully started")

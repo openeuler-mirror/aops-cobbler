@@ -84,3 +84,14 @@ script = {
   "SCRIPT_DIR": "/opt/aops/cobbler/script/upload",
   "MAX_CONTENT_LENGTH": 10240
 }
+
+# BMC password encryption. Only the legacy key is kept, for migration
+# compatibility; it is never used as an implicit default. New deployments must
+# set [crypto] key in the INI or AOPS_AES_KEY. Changing the key makes existing
+# bmc_passwd values unreadable; re-encrypt them with the new key first.
+# LEGACY_AES_KEY stays immutable even when the crypto dict is merged with INI
+# values, so migration tools can reliably detect the public legacy key.
+LEGACY_AES_KEY = "Pvopc-H5pspQVa0kRNzXEo3LntLpICjnRDbGIiHC59g="
+crypto = {
+  "KEY": ""
+}
