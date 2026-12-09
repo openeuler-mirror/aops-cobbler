@@ -15,7 +15,9 @@ CREATE TABLE IF NOT EXISTS `raw_host`  (
   `installation_started_at` DATETIME NULL,
   `installation_system` varchar(160) NULL,
   `status` int(11) Not NULL DEFAULT 0,
-  PRIMARY KEY (`host_id`) USING BTREE
+  PRIMARY KEY (`host_id`) USING BTREE,
+  UNIQUE KEY `uk_raw_host_bmc_ip` (`bmc_ip`) USING BTREE,
+  UNIQUE KEY `uk_raw_host_host_mac` (`host_mac`) USING BTREE
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci ROW_FORMAT = Dynamic;
 
 CREATE TABLE IF NOT EXISTS installation_cleanup (
