@@ -12,11 +12,13 @@
 """
 Description: unit tests for database/table.py
 """
+import re
 import unittest
 import warnings
 from datetime import datetime
+from pathlib import Path
 
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, UniqueConstraint
 from sqlalchemy.exc import IntegrityError, SAWarning
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.sqltypes import DateTime, Integer, String
@@ -80,6 +82,47 @@ class TestRawHost(unittest.TestCase):
             self.assertIsInstance(host.host_id, str)
             self.assertRegex(host.host_id,
                              r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+    def test_identity_columns_are_unique(self):
+        """BMC IP and MAC uniqueness is declared in metadata and bootstrap DDL."""
+        unique_names = {
+            constraint.name for constraint in RawHost.__table__.constraints
+            if isinstance(constraint, UniqueConstraint)
+        }
+        self.assertEqual(
+            {"uk_raw_host_bmc_ip", "uk_raw_host_host_mac"}, unique_names)
+
+        schema = (Path(__file__).resolve().parents[2] / "database" / "aops-cobbler.sql").read_text(
+            encoding="utf-8")
+        for name, column in (("uk_raw_host_bmc_ip", "bmc_ip"),
+                             ("uk_raw_host_host_mac", "host_mac")):
+            with self.subTest(index=name):
+                self.assertRegex(
+                    schema,
+                    r"UNIQUE\s+KEY\s+`%s`\s*\(\s*`%s`\s*\)" % (name, column))
+
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        base = {
+            "host_id": "base-host",
+            "host_name": "base-host",
+            "bmc_ip": "192.0.2.10",
+            "bmc_user_name": "admin",
+            "bmc_passwd": "secret",
+            "host_mac": "aa:bb:cc:dd:ee:ff",
+        }
+        with Session(engine) as session:
+            session.add(RawHost(**base))
+            session.commit()
+            for overrides in (
+                    {"host_id": "duplicate-bmc", "host_mac": "aa:bb:cc:dd:ee:01"},
+                    {"host_id": "duplicate-mac", "bmc_ip": "192.0.2.11"}):
+                with self.subTest(overrides=overrides):
+                    session.add(RawHost(**dict(base, **overrides)))
+                    with self.assertRaises(IntegrityError):
+                        session.commit()
+                    session.rollback()
 
 
 class TestInstallationCleanup(unittest.TestCase):

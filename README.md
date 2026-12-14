@@ -151,7 +151,13 @@ sudo yum localinstall -y "$HOME/rpmbuild/RPMS/x86_64/aops-cobbler-v1.0.0-1.x86_6
 
 ### 2. 配置、建库与启动
 
-新部署按[初始化数据库](#2-初始化数据库)创建库表；从旧版本升级存量库时，先执行 [database/migrations/001-installation-cleanup.sql](./database/migrations/001-installation-cleanup.sql) 补齐字段与清理表。
+新部署按[初始化数据库](#2-初始化数据库)创建库表；从旧版本升级存量库时，依次执行 [database/migrations/001-installation-cleanup.sql](./database/migrations/001-installation-cleanup.sql) 补齐字段与清理表、[database/migrations/002-host-unique-identities.sql](./database/migrations/002-host-unique-identities.sql) 建立唯一身份索引。002 使用窗口函数，要求 MySQL 8.0+ 或 MariaDB 10.2+，且执行前必须停止写入。002 会把被删行写入 `raw_host_002_backup`；核对迁移结果后执行 `DROP TABLE raw_host_002_backup;` 清理，该表含 `bmc_passwd` 密文，不要长期保留。
+
+若 002 中途失败，不要直接反复重跑：
+
+1. 先单独备份当前 `raw_host`（例如 `mysqldump -u root -p aops raw_host > /root/raw_host.before-restore.sql`），再核对状态。
+2. 用 `SHOW INDEX FROM raw_host WHERE Key_name IN ('uk_raw_host_bmc_ip', 'uk_raw_host_host_mac');` 确认**两个**唯一索引都存在；只缺一个也属于半迁移态。
+3. 核对 `raw_host_002_backup`。若索引不齐且备份含被删行，先处理重复身份，再用 `INSERT INTO raw_host SELECT b.* FROM raw_host_002_backup AS b WHERE NOT EXISTS (SELECT 1 FROM raw_host AS r WHERE r.host_id = b.host_id);` 只补回缺失行（`INSERT IGNORE` 会静默丢弃未插入的行，不要使用），并确认备份中的每一行都已回到 `raw_host` 后再重跑 002。
 
 编辑 `/etc/aops/aops-cobbler.ini` 完成配置，并准备所需目录及权限。首次启动前必须在 `[crypto]` 中配置独立 Fernet key，或通过服务环境变量提供 `AOPS_AES_KEY`；未配置时服务启动会被拒绝。生成和轮转方式见 [crypto-key.md](./docs/crypto-key.md)。启动脚本会根据业务配置生成 `/opt/aops/uwsgi/cobbled.ini`，修改服务参数只需编辑 `/etc/aops/aops-cobbler.ini`。
 

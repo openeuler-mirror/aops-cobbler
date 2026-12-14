@@ -164,7 +164,9 @@ class TestMysqlProxyCRUD(unittest.TestCase):
         """Test select returns the first page in descending order_by."""
         for i in range(3):
             self.proxy.insert(RawHost, self.make_host_data(
-                host_id="host-%03d" % i, host_name="host-%d" % i))
+                host_id="host-%03d" % i, host_name="host-%d" % i,
+                bmc_ip="192.0.2.%d" % (i + 1),
+                host_mac="aa:bb:cc:dd:ee:%02x" % i))
         ok, rows = self.proxy.select(RawHost, set(), page_no=1, page_size=2,
                                      order_by=RawHost.host_id)
         self.assertTrue(ok)
@@ -190,7 +192,8 @@ class TestMysqlProxyCRUD(unittest.TestCase):
     def test_count_success(self):
         """Test count returns (True, total)."""
         self.proxy.insert(RawHost, self.make_host_data())
-        self.proxy.insert(RawHost, self.make_host_data(host_id="second"))
+        self.proxy.insert(RawHost, self.make_host_data(
+            host_id="second", bmc_ip="192.0.2.11", host_mac="aa:bb:cc:dd:ee:01"))
         ok, total = self.proxy.count(RawHost.host_id, set())
         self.assertTrue(ok)
         self.assertEqual(total, 2)
@@ -206,7 +209,8 @@ class TestMysqlProxyCRUD(unittest.TestCase):
     def test_add_batch_assigns_missing_host_ids(self):
         """Test add_batch fills missing host_id with a uuid and inserts."""
         first = RawHost(**self.make_host_data())
-        second = RawHost(**self.make_host_data(host_id="fixed-id"))
+        second = RawHost(**self.make_host_data(
+            host_id="fixed-id", bmc_ip="192.0.2.11", host_mac="aa:bb:cc:dd:ee:01"))
         self.assertTrue(self.proxy.add_batch([first, second]))
         self.assertIsNotNone(first.host_id)
         self.assertNotEqual(first.host_id, second.host_id)

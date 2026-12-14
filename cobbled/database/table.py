@@ -17,7 +17,7 @@ Description: mysql tables
 """
 
 
-from sqlalchemy import Column, Index
+from sqlalchemy import Column, Index, UniqueConstraint
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.sql.sqltypes import DateTime, Integer, String
 import uuid
@@ -48,6 +48,10 @@ class RawHost(Base, MyBase):  # pylint: disable=R0903
     """
 
     __tablename__ = "raw_host"
+    __table_args__ = (
+        UniqueConstraint("bmc_ip", name="uk_raw_host_bmc_ip"),
+        UniqueConstraint("host_mac", name="uk_raw_host_host_mac"),
+    )
 
     host_id = Column(String(36), primary_key=True, nullable=False, default=lambda: str(uuid.uuid4()))
     host_name = Column(String(63), nullable=False)

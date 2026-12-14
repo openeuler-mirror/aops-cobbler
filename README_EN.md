@@ -151,7 +151,13 @@ sudo yum localinstall -y "$HOME/rpmbuild/RPMS/x86_64/aops-cobbler-v1.0.0-1.x86_6
 
 ### 2. Configure, initialize the database, and start
 
-For a new deployment, follow [Initialize the database](#2-initialize-the-database) to create the database and tables. When upgrading an existing database from an older version, run [database/migrations/001-installation-cleanup.sql](./database/migrations/001-installation-cleanup.sql) first to add the new columns and cleanup table.
+For a new deployment, follow [Initialize the database](#2-initialize-the-database) to create the database and tables. When upgrading an existing database from an older version, run [database/migrations/001-installation-cleanup.sql](./database/migrations/001-installation-cleanup.sql) to add the new columns and cleanup table, then [database/migrations/002-host-unique-identities.sql](./database/migrations/002-host-unique-identities.sql) to add the unique identity indexes. Migration 002 uses window functions and requires MySQL 8.0+ or MariaDB 10.2+; stop writes before running it. Migration 002 copies deleted rows into `raw_host_002_backup`; after verifying the result, run `DROP TABLE raw_host_002_backup;` to remove it. The table contains encrypted `bmc_passwd` values and must not be kept permanently.
+
+If migration 002 fails midway, do not simply rerun it:
+
+1. Back up the current `raw_host` first (for example `mysqldump -u root -p aops raw_host > /root/raw_host.before-restore.sql`), then inspect the state.
+2. Confirm **both** unique indexes exist with `SHOW INDEX FROM raw_host WHERE Key_name IN ('uk_raw_host_bmc_ip', 'uk_raw_host_host_mac');`. A missing index means a half-migrated state.
+3. Inspect `raw_host_002_backup`. If the indexes are incomplete and rows were deleted, resolve the duplicate identities first, then restore only missing rows with `INSERT INTO raw_host SELECT b.* FROM raw_host_002_backup AS b WHERE NOT EXISTS (SELECT 1 FROM raw_host AS r WHERE r.host_id = b.host_id);`. Do not use `INSERT IGNORE`, which silently drops rows that were not inserted. Verify every backup row is back in `raw_host` before rerunning 002.
 
 Edit `/etc/aops/aops-cobbler.ini` and prepare the required directories and permissions. Before the first start, configure an explicit Fernet key under `[crypto]`, or provide `AOPS_AES_KEY` through the service environment; service startup is refused without one. See [crypto-key.md](./docs/crypto-key.md) for generation and rotation. The startup script generates `/opt/aops/uwsgi/cobbled.ini` from `/etc/aops/aops-cobbler.ini`, so edit only `/etc/aops/aops-cobbler.ini` when changing service settings.
 
