@@ -61,6 +61,27 @@ class TestHostProxyAddHost(unittest.TestCase):
             self.assertEqual(inserted["bmc_passwd"], "encrypted")
             self.assertEqual(inserted["host_mac"], "aa:bb:cc:dd:ee:ff")
 
+    @patch("cobbled.database.host.AesUtil")
+    @patch("cobbled.database.host.MysqlProxy")
+    def test_add_host_rejects_missing_or_invalid_required_fields(self, mock_proxy, mock_aes):
+        """Missing, None, empty and non-string required values are rejected."""
+        proxy = HostProxy.__new__(HostProxy)
+        proxy.session = MagicMock()
+        base = {
+            "host_name": HOST_NAME,
+            "bmc_ip": BMC_IP,
+            "bmc_user_name": BMC_USER_NAME,
+            "bmc_passwd": BMC_PASSWD,
+            "host_mac": "AA:BB:CC:DD:EE:FF",
+        }
+        for field, value in (("bmc_user_name", None),
+                             ("host_mac", ""),
+                             ("bmc_ip", 3232235521)):
+            with self.subTest(field=field):
+                with patch.object(proxy, "insert", return_value=True) as insert:
+                    self.assertFalse(proxy.add_host(dict(base, **{field: value})))
+                insert.assert_not_called()
+
 
 class TestHostProxyQueryHosts(unittest.TestCase):
     """Tests for HostProxy.query_hosts method."""
