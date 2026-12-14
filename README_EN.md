@@ -153,7 +153,7 @@ sudo yum localinstall -y "$HOME/rpmbuild/RPMS/x86_64/aops-cobbler-v1.0.0-1.x86_6
 
 For a new deployment, follow [Initialize the database](#2-initialize-the-database) to create the database and tables. When upgrading an existing database from an older version, run [database/migrations/001-installation-cleanup.sql](./database/migrations/001-installation-cleanup.sql) first to add the new columns and cleanup table.
 
-Edit `/etc/aops/aops-cobbler.ini` and prepare the required directories and permissions. The startup script generates `/opt/aops/uwsgi/cobbled.ini` from `/etc/aops/aops-cobbler.ini`, so edit only `/etc/aops/aops-cobbler.ini` when changing service settings.
+Edit `/etc/aops/aops-cobbler.ini` and prepare the required directories and permissions. Before the first start, configure an explicit Fernet key under `[crypto]`, or provide `AOPS_AES_KEY` through the service environment; service startup is refused without one. See [crypto-key.md](./docs/crypto-key.md) for generation and rotation. The startup script generates `/opt/aops/uwsgi/cobbled.ini` from `/etc/aops/aops-cobbler.ini`, so edit only `/etc/aops/aops-cobbler.ini` when changing service settings.
 
 Start and check the service:
 
@@ -175,7 +175,7 @@ If you changed the port or log path, adjust these commands accordingly. To start
 - The Dockerfile installs the `aops-cobbler` RPM from a package repository. It does not package Python source from your working tree.
 - [aops-cobbler-install.repo](./container/conf/aops-cobbler-install.repo) points to an internal network address. Replace it with an accessible repository that provides the required packages.
 - The Dockerfile does not install `ipmitool`, and the container does not include MySQL. Before enabling `check_bmc_connection = 1` or running installations, install `ipmitool` and connect to an external MySQL database.
-- Compose uses host networking, privileged mode, and host directory mounts, and runs systemd inside the container. `run.sh` installs Docker tools and copies templates directly into `/etc/aops/`, `/etc/cobbler/`, and `/var/lib/cobbler/` on the host, overwriting existing files of the same name. Back up or review existing host configuration before running it. `container/conf/aops-cobbler.ini` omits `subnet_mask`, so the service falls back to `24`.
+- Compose uses host networking, privileged mode, and host directory mounts, and runs systemd inside the container. `./container/run.sh` installs Docker tools and copies templates into `/etc/aops/`, `/etc/cobbler/`, and `/var/lib/cobbler/` on the host, potentially overwriting existing files of the same name. Back up or review existing host configuration before running it: `/etc/aops/aops-cobbler.ini` may be the only copy of the AES key, and losing it makes existing `bmc_passwd` values undecryptable. The script's exact handling of an existing INI, key initialization, and template copying follows its implementation. Before the first start, verify that the mounted `/etc/aops/aops-cobbler.ini` contains a non-legacy `[crypto] key`. For upgrades, migrate passwords as described in [crypto-key.md](./docs/crypto-key.md) first. `container/conf/aops-cobbler.ini` omits `subnet_mask`, so the service falls back to `24`.
 
 When ready, run `sudo bash run.sh` from the `container` directory and enter `build`, `start-service`, or `stop-service` at the prompt. The script runs `docker-compose`, so confirm that the command is available and the Docker daemon is running.
 
@@ -206,6 +206,7 @@ Review these settings before deployment. See [conf/aops-cobbler.ini](./conf/aops
 | `[iso] arch` | `x86_64,aarch64` | Comma-separated allowlist of image architectures for upload and installation. |
 | `[ks] http_dir` | `/var/www/html/` | HTTP resource root. The service stores Kickstart files under `<http_dir>/ks/`, which must be writable and served over HTTP. |
 | `[script] script_dir / max_content_length` | `/opt/aops/cobbler/script/upload` / `10240` | Script upload directory and per-file size limit in bytes. |
+| `[crypto] key` | No default | **Required.** Fernet key used to encrypt BMC passwords; it can also be supplied through `AOPS_AES_KEY`. Run `chmod 600 /etc/aops/aops-cobbler.ini` after writing the key. The service refuses to start when the key is missing or still the built-in public key. See [crypto-key.md](./docs/crypto-key.md) for upgrade and rotation steps. |
 | `[host] os_start_ip / os_end_ip / subnet_mask` | Example address range / `24` | Allocatable installation IP range and subnet mask matching the installation network. Installation requests can also assign a static `host_ip` per host or reuse an existing address. |
 | `[host] gateway` | Empty | Optional static gateway. When empty, the service uses the installation interface's current default route. If none exists, it keeps any gateway already in the interface profile, or writes no gateway if none is set. A `gateway` field in the installation request overrides this setting. |
 | `[host] check_bmc_connection` | `1` | Enables BMC connectivity checks when set to `1`. Requires `ipmitool` and BMC network access. |
@@ -213,6 +214,8 @@ Review these settings before deployment. See [conf/aops-cobbler.ini](./conf/aops
 | `[host] rpm_search_timeout` | `30` | Timeout in seconds for each `yum search` query. Startup validates that the value is from 1 to 30. `install_rpm` accepts at most 10 packages and 256 characters total. |
 | `[host] os_install_log_dir` | `/var/log/osinstall/` | Installation log directory. Match this path with your installation log receiver. |
 | `[uwsgi]` | See template | Read by the startup script to generate uWSGI configuration under RPM and systemd. Local `python -m cobbled.manage` does not use uWSGI. |
+
+> Changing the AES key without migrating existing data makes `bmc_passwd` unreadable. Stop the service, generate `/root/aops-aes-key.new` as described in [crypto-key.md](./docs/crypto-key.md), and run `python3 -m cobbled.tools.reencrypt_bmc_passwords --new-key-file /root/aops-aes-key.new` before upgrading or rotating the key. Add `--old-key-file /root/aops-old-aes-key` when the old key is not the current effective key. After migration, configure the new key in `[crypto] key` (or the service `AOPS_AES_KEY` environment variable) before starting the service; otherwise it will use the old or missing key and fail to decrypt passwords. If `--skip-invalid` is used, only exit code `3` from a non-dry-run means a partial migration was committed: already-migrated rows use the new key, so write the new key and start the service immediately while keeping the old key to retry the skipped hosts. Exit code `4` from `--dry-run` only reports that skipped hosts would be found; no data was written, so it must not be treated as a completed migration.
 
 ### Common file paths
 

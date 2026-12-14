@@ -80,6 +80,9 @@ EXPECTED_SCHEMA = {
         "SCRIPT_DIR": str,
         "MAX_CONTENT_LENGTH": int,
     },
+    "crypto": {
+        "KEY": str,
+    },
 }
 
 

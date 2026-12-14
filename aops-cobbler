@@ -101,6 +101,8 @@ gevent-monkey-patch=true" >>"${OUT_PATH}"/"${service_name}".ini
   else
     echo "threads=${threads}" >>"${OUT_PATH}"/"${service_name}".ini
   fi
+  # 不把 AOPS_AES_KEY 写入本文件：环境变量优先于 INI，写入后会形成第二份
+  # 高优先级副本，轮转 INI 中的 key 时会被这里残留的旧 key 静默覆盖。
   chown root: "${OUT_PATH}/${service_name}.ini"
   chmod 640 "${OUT_PATH}/${service_name}.ini"
   rm -f "${OUT_PATH}/${service_name}.pid"

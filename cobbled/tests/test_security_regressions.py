@@ -98,7 +98,7 @@ class TestCommandInjectionRegressions(unittest.TestCase):
         password = "quote' ; touch command-injected"
 
         with patch.object(validate_util.configuration, "host", {"CHECK_BMC_CONNECTION": 1}), \
-                patch.object(validate_util.AesUtil, "decrypt", return_value=password), \
+                patch.object(validate_util.AesUtil, "decrypt_stored", return_value=password), \
                 patch.object(validate_util.subprocess, "run") as run:
             run.return_value.returncode = 0
             result = HostChecker.check_bmc_connection(host)
@@ -118,7 +118,7 @@ class TestCommandInjectionRegressions(unittest.TestCase):
         }
 
         with patch.object(validate_util.configuration, "host", {"CHECK_BMC_CONNECTION": 1}), \
-                patch.object(validate_util.AesUtil, "decrypt", return_value="password"), \
+                patch.object(validate_util.AesUtil, "decrypt_stored", return_value="password"), \
                 patch.object(validate_util.subprocess, "run",
                              side_effect=subprocess.TimeoutExpired("ipmitool", 1)):
             result = HostChecker.check_bmc_connection(host)
@@ -134,7 +134,7 @@ class TestCommandInjectionRegressions(unittest.TestCase):
         }
 
         with patch.object(validate_util.configuration, "host", {"CHECK_BMC_CONNECTION": 1}), \
-                patch.object(validate_util.AesUtil, "decrypt", return_value="password"), \
+                patch.object(validate_util.AesUtil, "decrypt_stored", return_value="password"), \
                 patch.object(validate_util.subprocess, "run",
                              side_effect=FileNotFoundError("ipmitool")):
             result = HostChecker.check_bmc_connection(host)

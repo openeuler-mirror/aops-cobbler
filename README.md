@@ -153,7 +153,7 @@ sudo yum localinstall -y "$HOME/rpmbuild/RPMS/x86_64/aops-cobbler-v1.0.0-1.x86_6
 
 新部署按[初始化数据库](#2-初始化数据库)创建库表；从旧版本升级存量库时，先执行 [database/migrations/001-installation-cleanup.sql](./database/migrations/001-installation-cleanup.sql) 补齐字段与清理表。
 
-编辑 `/etc/aops/aops-cobbler.ini` 完成配置，并准备所需目录及权限。启动脚本会根据业务配置生成 `/opt/aops/uwsgi/cobbled.ini`，修改服务参数只需编辑 `/etc/aops/aops-cobbler.ini`。
+编辑 `/etc/aops/aops-cobbler.ini` 完成配置，并准备所需目录及权限。首次启动前必须在 `[crypto]` 中配置独立 Fernet key，或通过服务环境变量提供 `AOPS_AES_KEY`；未配置时服务启动会被拒绝。生成和轮转方式见 [crypto-key.md](./docs/crypto-key.md)。启动脚本会根据业务配置生成 `/opt/aops/uwsgi/cobbled.ini`，修改服务参数只需编辑 `/etc/aops/aops-cobbler.ini`。
 
 启动并检查服务：
 
@@ -175,7 +175,7 @@ sudo ss -lntp | grep ':8888'
 - Dockerfile 从软件源安装 `aops-cobbler` RPM，不会打包当前工作区的 Python 源码。
 - [软件源模板](./container/conf/aops-cobbler-install.repo) 写的是内网地址，需要替换成可访问且包含所需软件包的源。
 - Dockerfile 未安装 `ipmitool`，容器也不包含 MySQL；开启 `check_bmc_connection = 1` 或执行装机前需补装 `ipmitool` 并连接外部数据库。
-- Compose 使用 host 网络、特权模式和宿主机目录挂载，容器内运行 systemd。`run.sh` 会安装 Docker 相关工具，并将模板直接复制到宿主机 `/etc/aops/`、`/etc/cobbler/` 和 `/var/lib/cobbler/` 覆盖同名文件，运行前先备份或核对现有配置（`container/conf/aops-cobbler.ini` 省略了 `subnet_mask`，默认回退为 `24`）。
+- Compose 使用 host 网络、特权模式和宿主机目录挂载，容器内运行 systemd。`./container/run.sh` 会安装 Docker 相关工具，并将模板复制到宿主机 `/etc/aops/`、`/etc/cobbler/` 和 `/var/lib/cobbler/`，可能覆盖同名文件；运行前务必备份或核对现有配置。尤其 `/etc/aops/aops-cobbler.ini` 可能是 AES key 的唯一副本，一旦被覆盖丢失，存量 `bmc_passwd` 将无法解密。脚本对已有 INI、key 初始化和模板复制的具体处理以其实现为准，首次启动前必须确认挂载的 `/etc/aops/aops-cobbler.ini` 中包含非 legacy 的 `[crypto] key`；升级已有部署需先按 [crypto-key.md](./docs/crypto-key.md) 迁移密码（`container/conf/aops-cobbler.ini` 省略了 `subnet_mask`，默认回退为 `24`）。
 
 准备好之后，在 `container` 目录执行 `sudo bash run.sh`，按提示输入 `build`、`start-service` 或 `stop-service`。脚本调用 `docker-compose`，需保证该命令可用且 Docker 服务已启动。
 
@@ -206,6 +206,7 @@ sudo yum remove -y aops-cobbler
 | `[iso] arch` | `x86_64,aarch64` | 允许上传和安装的镜像架构白名单，逗号分隔。 |
 | `[ks] http_dir` | `/var/www/html/` | HTTP 资源根目录，Kickstart 文件实际保存在 `<http_dir>/ks/`，需可写且能通过 HTTP 访问。 |
 | `[script] script_dir / max_content_length` | `/opt/aops/cobbler/script/upload` / `10240` | 脚本上传目录和单文件大小上限（字节）。 |
+| `[crypto] key` | 无默认值 | **必填**。BMC 密码加密用的 Fernet key，也可用 `AOPS_AES_KEY` 环境变量提供。写入 INI 后执行 `chmod 600 /etc/aops/aops-cobbler.ini`。未配置或仍使用内置公开 key 时服务拒绝启动；升级与轮转步骤见 [crypto-key.md](./docs/crypto-key.md)。 |
 | `[host] os_start_ip / os_end_ip / subnet_mask` | 示例地址范围 / `24` | 可分配的装机 IP 范围与掩码，与实际装机网段一致；装机请求也可按主机指定静态 `host_ip` 或复用已有地址。 |
 | `[host] gateway` | 空 | 可选静态网关。留空时沿用装机网卡当前默认路由；无默认路由则保留网卡原有网关配置；原有配置也没有时不写网关。装机请求中的 `gateway` 会覆盖此项。 |
 | `[host] check_bmc_connection` | `1` | 是否检查 BMC 连通性，开启后需要 `ipmitool` 和可用 BMC 网络。 |
@@ -213,6 +214,8 @@ sudo yum remove -y aops-cobbler
 | `[host] rpm_search_timeout` | `30` | 单次 `yum search` 超时时间（秒），启动会校验范围为 1 到 30；`install_rpm` 最多 10 个包、总长不超过 256 字符。 |
 | `[host] os_install_log_dir` | `/var/log/osinstall/` | 装机日志目录，配合装机日志接收服务配置。 |
 | `[uwsgi]` | 见模板 | RPM/systemd 启动时由启动脚本读取并生成 uWSGI 配置；本地 `python -m cobbled.manage` 不使用 uWSGI。 |
+
+> 从旧版本升级或轮转 AES key 时，直接改 key 会导致存量 `bmc_passwd` 无法解密。先停止服务并按 [crypto-key.md](./docs/crypto-key.md) 生成 `/root/aops-aes-key.new`，再执行 `python3 -m cobbled.tools.reencrypt_bmc_passwords --new-key-file /root/aops-aes-key.new` 迁移；旧 key 不是当前生效 key 时追加 `--old-key-file /root/aops-old-aes-key`。迁移成功后必须把新 key 写入 `[crypto] key`（或服务环境变量 `AOPS_AES_KEY`）再启动服务，否则服务会使用旧 key/无 key 并导致解密失败。若使用 `--skip-invalid`：非 dry-run 返回退出码 `3` 才表示已提交部分迁移，已迁移行已使用新 key，必须立即写入新 key 并启动服务，同时保留旧 key 处理被跳过的主机；`--dry-run` 返回退出码 `4` 只表示预演会发现被跳过的主机，未写入任何数据，不能据此认为已迁移。
 
 ### 常用文件路径
 

@@ -12,17 +12,24 @@
 """
 Description: unit tests for manage.py
 """
+import os
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from cryptography.fernet import Fernet
 from flask import Flask
 from flask_restful import Resource
 
-from cobbled.conf import configuration
+from cobbled.conf import configuration, default_config
+from cobbled.util.aes_util import ensure_production_aes_key
 from cobbled.util.file_util import FileUtil
 
-with patch.object(FileUtil, "makedirs"):
+# manage 模块在导入时会启动调度器，并在 uwsgi 环境下执行 AES key 门禁。
+# 测试导入时屏蔽这两个副作用，避免依赖测试顺序或环境里是否装有 uwsgi。
+with patch.object(FileUtil, "makedirs"), \
+        patch("cobbled.util.aes_util.ensure_production_aes_key"), \
+        patch("flask_apscheduler.APScheduler.start"):
     from cobbled.manage import init_application, _register_blue_point
 
 
@@ -40,6 +47,30 @@ class TestRegisterBluePoint(unittest.TestCase):
 
 class TestInitApplication(unittest.TestCase):
     """Tests for init_application function."""
+
+    def test_ensure_production_aes_key_rejects_legacy_default(self):
+        """Startup refuses the public legacy key but accepts an explicit key."""
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AOPS_AES_KEY", None)
+            with patch.object(configuration, "crypto",
+                              {"KEY": default_config.LEGACY_AES_KEY}):
+                with self.assertRaises(RuntimeError):
+                    ensure_production_aes_key()
+            with patch.object(configuration, "crypto",
+                              {"KEY": Fernet.generate_key().decode()}):
+                self.assertIsNone(ensure_production_aes_key())
+
+    def test_ensure_production_aes_key_rejects_invalid_key(self):
+        """Malformed keys fail startup with a clear RuntimeError."""
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AOPS_AES_KEY", None)
+            with patch.object(configuration, "crypto", {"KEY": "not-a-fernet-key"}):
+                with self.assertRaises(RuntimeError) as context:
+                    ensure_production_aes_key()
+        # 只断言稳定语义：启动被拒绝，底层报错说明是哪一处 AES key 不合法；
+        # 不绑定 "invalid" 这类可能随文案调整的措辞。
+        self.assertIsInstance(context.exception.__cause__, ValueError)
+        self.assertIn("aes key", str(context.exception.__cause__).lower())
 
     def test_init_application(self):
         """Test init_application returns Flask app and syncs settings."""

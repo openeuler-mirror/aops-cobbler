@@ -12,17 +12,31 @@
 # ******************************************************************************/
 """安装流程使用的 IPMI adapter。"""
 
+from cobbled.log.log import LOGGER
 from cobbled.util.aes_util import AesUtil
 from cobbled.util.validate_util import HostChecker, run_ipmitool
 
 
 class IPMIPower:
+    @staticmethod
+    def _password(host):
+        try:
+            password = AesUtil.decrypt_stored(host.get("bmc_passwd"))
+        except Exception as error:
+            LOGGER.error(
+                "Stored BMC password cannot be decrypted for %s: %s",
+                host.get("bmc_ip"), error)
+            return None
+        return password
+
     def check_connection(self, host):
         return HostChecker.bmc_connection_error(host)
 
     def start(self, host):
         """Configure PXE boot, then reset; return the first nonzero exit code."""
-        password = AesUtil.decrypt(host.get("bmc_passwd"))
+        password = self._password(host)
+        if password is None:
+            return 1
         return run_ipmitool(
             host.get("bmc_ip"), host.get("bmc_user_name"), password,
             "chassis", "bootdev", "pxe") or run_ipmitool(
@@ -31,14 +45,18 @@ class IPMIPower:
 
     def set_boot_disk(self, host):
         """Configure next boot device back to local disk."""
-        password = AesUtil.decrypt(host.get("bmc_passwd"))
+        password = self._password(host)
+        if password is None:
+            return 1
         return run_ipmitool(
             host.get("bmc_ip"), host.get("bmc_user_name"), password,
             "chassis", "bootdev", "disk")
 
     def power_off(self, host):
         """Configure bootdev to disk, then power off; return the first nonzero exit code."""
-        password = AesUtil.decrypt(host.get("bmc_passwd"))
+        password = self._password(host)
+        if password is None:
+            return 1
         return run_ipmitool(
             host.get("bmc_ip"), host.get("bmc_user_name"), password,
             "chassis", "bootdev", "disk") or run_ipmitool(
