@@ -200,6 +200,21 @@ class TestDeleteHost(unittest.TestCase):
             mock_proxy.__enter__.assert_called_once()
             mock_proxy.__exit__.assert_called_once()
 
+    def test_post_normalizes_uppercase_host_id_before_delete(self):
+        """删除前把大写 host_id 归一化，避免 DB 未命中被误判为删除失败。"""
+        # 必须含十六进制字母，否则 .upper() 是空操作，删掉归一化实现用例仍通过。
+        canonical = "123e4567-e89b-12d3-a456-426614174000"
+        payload = {"host_list": [canonical.upper()]}
+        mock_proxy = MagicMock()
+        mock_proxy.__enter__.return_value = mock_proxy
+        mock_proxy.delete_host.return_value = True
+
+        with self.app.test_request_context(json=payload), \
+                patch.object(view, "HostProxy", return_value=mock_proxy):
+            response = DeleteHost().post()
+        self.assertEqual(response.status_code, 200)
+        mock_proxy.delete_host.assert_called_once_with([canonical])
+
     def test_post_delete_multiple_hosts_success(self):
         """测试多台主机批量删除成功分支（L228-L229）."""
         host_list = [self._valid_host_id(i) for i in range(5)]

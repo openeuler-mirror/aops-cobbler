@@ -45,6 +45,9 @@ class AddHost(JsonObjectResource):
         if check_result:
             return check_result
 
+        if request.json.get("host_id"):
+            request.json["host_id"] = HostChecker.normalize_host_id(request.json["host_id"])
+
         with HostProxy() as host_proxy:
             # 校验是否重复入库
             check_result = check_bmc_ip_duplicated(host_proxy, request.json) or check_host_mac_duplicated(
@@ -94,7 +97,41 @@ class BatchAddHost(JsonObjectResource):
                     host["reason"] = check_result.json["msg"]
                     check_failed_list.append((index, host))
                     continue
+                if host.get("host_id"):
+                    host["host_id"] = HostChecker.normalize_host_id(host["host_id"])
+                else:
+                    # 校验层把空串当缺省，和 HostProxy.add_host 一样移除，
+                    # 让模型生成 UUID；否则会写入 host_id='' 并触发启动门禁。
+                    host.pop("host_id", None)
                 valid_hosts.append((index, host))
+
+            host_ids = {host["host_id"] for _, host in valid_hosts if host.get("host_id")}
+            query_result, existing_host_ids = host_proxy.query_existing_host_ids(host_ids)
+            if not query_result:
+                for index, host in valid_hosts:
+                    host["result"] = "failed"
+                    host["reason"] = HostCons.QUERY_HOST_FAILED_TIPS
+                    check_failed_list.append((index, host))
+                check_failed_list.sort(key=lambda item: item[0])
+                return ResUtil.failed(
+                    HostCons.BATCH_ADD_HOST_FAILED_TIPS,
+                    {"result": [host for _, host in check_failed_list]})
+
+            # 归一化后大小写变体会落到同一主键上：批内及库内重复都要单条标记，
+            # 否则 add_batch 整体回滚且失败原因不可见。
+            seen_host_ids = set()
+            deduped_hosts = []
+            for index, host in valid_hosts:
+                host_id = host.get("host_id")
+                if host_id:
+                    if host_id in seen_host_ids or host_id in existing_host_ids:
+                        host["result"] = "failed"
+                        host["reason"] = HostCons.HOST_ID_DUPLICATED_TIPS
+                        check_failed_list.append((index, host))
+                        continue
+                    seen_host_ids.add(host_id)
+                deduped_hosts.append((index, host))
+            valid_hosts = deduped_hosts
 
             query_result, existing_hosts = host_proxy.query_existing_identities(
                 {host["bmc_ip"] for _, host in valid_hosts},
@@ -173,6 +210,8 @@ class UpdateHost(JsonObjectResource):
         if check_result:
             return check_result
 
+        request.json["host_id"] = HostChecker.normalize_host_id(request.json.get("host_id"))
+
         with HostProxy() as host_proxy:
             # 校验host是否存在
             query_result, hosts = host_proxy.query_host_by_host_id(request.json.get("host_id"))
@@ -216,10 +255,11 @@ class DeleteHost(JsonObjectResource):
         if check_result:
             return check_result
 
-        for host_id in host_list:
+        for index, host_id in enumerate(host_list):
             check_result = HostChecker.check_host_id(host_id)
             if check_result:
                 return check_result
+            host_list[index] = HostChecker.normalize_host_id(host_id)
 
         with HostProxy() as host_proxy:
             if not host_proxy.delete_host(host_list):
@@ -246,6 +286,12 @@ class QueryHosts(JsonObjectResource):
         )
         if check_result:
             return check_result
+
+        if request.json.get("host_id"):
+            # 过滤字段只要求是字符串；非法值保留原样交给查询，返回空结果而非 400。
+            normalized_host_id = HostChecker.normalize_host_id(request.json["host_id"])
+            if normalized_host_id is not None:
+                request.json["host_id"] = normalized_host_id
 
         with HostProxy() as host_proxy:
             query_result, result = host_proxy.query_hosts(request.json)
@@ -300,12 +346,21 @@ def check_optional_host_fields(data):
             return check_result
 
 
+def _is_same_host_id(stored_host_id, requested_host_id):
+    """Compare IDs in canonical form so legacy uppercase/padded rows still match."""
+    if requested_host_id is None:
+        return False
+    canonical_stored = HostChecker.normalize_host_id(str(stored_host_id))
+    canonical_requested = HostChecker.normalize_host_id(str(requested_host_id))
+    return canonical_stored is not None and canonical_stored == canonical_requested
+
+
 def check_bmc_ip_duplicated(host_proxy, params):
     query_result, hosts = host_proxy.query_host_by_bmc_ip(params.get("bmc_ip"))
     if not query_result:
         return ResUtil.failed(HostCons.QUERY_HOST_FAILED_TIPS)
 
-    if hosts and str(hosts[0].host_id) != str(params.get("host_id")):
+    if hosts and not _is_same_host_id(hosts[0].host_id, params.get("host_id")):
         return ResUtil.failed(HostCons.BMC_IP_DUPLICATED_TIPS)
 
 
@@ -314,5 +369,5 @@ def check_host_mac_duplicated(host_proxy, params):
     if not query_result:
         return ResUtil.failed(HostCons.QUERY_HOST_FAILED_TIPS)
 
-    if hosts and str(hosts[0].host_id) != str(params.get("host_id")):
+    if hosts and not _is_same_host_id(hosts[0].host_id, params.get("host_id")):
         return ResUtil.failed(HostCons.HOST_MAC_DUPLICATED_TIPS)

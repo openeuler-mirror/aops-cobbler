@@ -25,10 +25,11 @@ from cobbled.conf import configuration, default_config
 from cobbled.util.aes_util import ensure_production_aes_key
 from cobbled.util.file_util import FileUtil
 
-# manage 模块在导入时会启动调度器，并在 uwsgi 环境下执行 AES key 门禁。
-# 测试导入时屏蔽这两个副作用，避免依赖测试顺序或环境里是否装有 uwsgi。
+# manage 模块在导入时会启动调度器，并在首次请求/启动服务时执行两道门禁。
+# 测试导入时屏蔽这些副作用，避免依赖测试顺序、Flask 请求上下文或真实数据库连接。
 with patch.object(FileUtil, "makedirs"), \
         patch("cobbled.util.aes_util.ensure_production_aes_key"), \
+        patch("cobbled.database.host.ensure_canonical_host_ids"), \
         patch("flask_apscheduler.APScheduler.start"):
     from cobbled.manage import init_application, _register_blue_point
 

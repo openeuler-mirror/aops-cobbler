@@ -127,6 +127,129 @@ class TestLifecycleMySQL(unittest.TestCase):
         self.assertTrue(
             {'uk_raw_host_bmc_ip', 'uk_raw_host_host_mac'}.issubset(unique_names))
 
+    def _assert_guard_error(self, raised, marker):
+        """兼容 CHECK 约束名与旧版本主键兜底两种错误消息。"""
+        message = str(raised.exception)
+        self.assertTrue(marker in message or 'Duplicate entry' in message, message)
+
+    def test_migration_003_normalizes_legacy_host_ids(self):
+        """003 把历史大写 host_id 归一化为小写，且重复执行结果不变。"""
+        engine = self._fresh_legacy_database()
+        upper = '123E4567-E89B-12D3-A456-426614174000'
+        # varchar(36) 放不下“36 位 UUID + 首尾空格”，因此这里只覆盖大写场景；
+        # 带空格的非 UUID 历史值由下面的非法值用例覆盖。
+        with engine.begin() as connection:
+            connection.exec_driver_sql("""
+                INSERT INTO raw_host
+                    (host_id, host_name, bmc_ip, bmc_user_name, bmc_passwd, host_mac, status)
+                VALUES ('%s', 'upper', '192.0.2.211', 'user', 'secret', 'aa:bb:cc:dd:ee:91', 0)
+            """ % upper)
+            connection.exec_driver_sql("""
+                INSERT INTO installation_cleanup
+                    (host_id, round_id, system_name, state)
+                VALUES ('%s', 'round-upper', 'cobbler-system', 'pending')
+            """ % upper)
+        migration = _PROJECT_ROOT / 'database/migrations/003-normalize-host-ids.sql'
+        with engine.begin() as connection:
+            _execute_sql_file(connection, migration)
+            _execute_sql_file(connection, migration)
+            raw_ids = [row[0] for row in connection.exec_driver_sql(
+                'SELECT host_id FROM raw_host ORDER BY host_id')]
+            cleanup_ids = [row[0] for row in connection.exec_driver_sql(
+                'SELECT host_id FROM installation_cleanup')]
+        self.assertEqual(raw_ids, [upper.lower()])
+        self.assertEqual(cleanup_ids, [upper.lower()])
+
+    def test_migration_003_aborts_on_non_uuid_host_id(self):
+        """非 UUID 形状的历史值必须中止迁移并提示人工清理，避免与启动门禁死循环。"""
+        engine = self._fresh_legacy_database()
+        legacy = '  legacy-002  '
+        with engine.begin() as connection:
+            connection.exec_driver_sql("""
+                INSERT INTO raw_host
+                    (host_id, host_name, bmc_ip, bmc_user_name, bmc_passwd, host_mac, status)
+                VALUES ('%s', 'legacy', '192.0.2.215', 'user', 'secret', 'aa:bb:cc:dd:ee:95', 0)
+            """ % legacy)
+        with self.assertRaises((IntegrityError, OperationalError)) as raised:
+            with engine.begin() as connection:
+                _execute_sql_file(
+                    connection,
+                    _PROJECT_ROOT / 'database/migrations/003-normalize-host-ids.sql')
+        self._assert_guard_error(raised, 'non_uuid_host_id_requires_manual_cleanup')
+        with engine.connect() as connection:
+            remaining = [row[0] for row in connection.exec_driver_sql(
+                'SELECT host_id FROM raw_host')]
+        self.assertEqual(remaining, [legacy])
+
+    def test_migration_003_aborts_on_canonical_duplicate(self):
+        """归一化后会撞主键时必须中止，不能留下半迁移数据。"""
+        engine = self._fresh_legacy_database()
+        canonical = '123e4567-e89b-12d3-a456-426614174000'
+        with engine.begin() as connection:
+            connection.exec_driver_sql("""
+                INSERT INTO raw_host
+                    (host_id, host_name, bmc_ip, bmc_user_name, bmc_passwd, host_mac, status)
+                VALUES
+                    ('%s', 'plain', '192.0.2.213', 'user', 'secret', 'aa:bb:cc:dd:ee:93', 0),
+                    ('%s', 'upper', '192.0.2.214', 'user', 'secret', 'aa:bb:cc:dd:ee:94', 0)
+            """ % (canonical, canonical.upper()))
+        # MySQL 8.0.16+ 先命中 CHECK 约束（errno 3819 → OperationalError），
+        # 旧版本靠主键冲突兜底（→ IntegrityError），两者都表示 guard 生效。
+        with self.assertRaises((IntegrityError, OperationalError)) as raised:
+            with engine.begin() as connection:
+                _execute_sql_file(
+                    connection,
+                    _PROJECT_ROOT / 'database/migrations/003-normalize-host-ids.sql')
+        self._assert_guard_error(raised, 'canonical_host_id_conflict_requires_manual_resolution')
+        with engine.connect() as connection:
+            remaining = [row[0] for row in connection.exec_driver_sql(
+                'SELECT host_id FROM raw_host')]
+        self.assertCountEqual(remaining, [canonical, canonical.upper()])
+
+    def test_migration_003_aborts_on_non_uuid_cleanup_host_id(self):
+        """installation_cleanup 中的非 UUID host_id 也必须触发 guard。"""
+        engine = self._fresh_legacy_database()
+        legacy = 'legacy-cleanup'
+        with engine.begin() as connection:
+            connection.exec_driver_sql("""
+                INSERT INTO installation_cleanup
+                    (host_id, round_id, system_name, state)
+                VALUES ('%s', 'round-legacy', 'cobbler-system', 'pending')
+            """ % legacy)
+        with self.assertRaises((IntegrityError, OperationalError)) as raised:
+            with engine.begin() as connection:
+                _execute_sql_file(
+                    connection,
+                    _PROJECT_ROOT / 'database/migrations/003-normalize-host-ids.sql')
+        self._assert_guard_error(raised, 'non_uuid_host_id_requires_manual_cleanup')
+        with engine.connect() as connection:
+            remaining = [row[0] for row in connection.exec_driver_sql(
+                'SELECT host_id FROM installation_cleanup')]
+        self.assertEqual(remaining, [legacy])
+
+    def test_migration_003_aborts_on_cleanup_canonical_duplicate(self):
+        """installation_cleanup 中归一化后撞主键时同样中止。"""
+        engine = self._fresh_legacy_database()
+        canonical = '123e4567-e89b-12d3-a456-426614174000'
+        with engine.begin() as connection:
+            connection.exec_driver_sql("""
+                INSERT INTO installation_cleanup
+                    (host_id, round_id, system_name, state)
+                VALUES
+                    ('%s', 'round-plain', 'sys-1', 'pending'),
+                    ('%s', 'round-upper', 'sys-2', 'pending')
+            """ % (canonical, canonical.upper()))
+        with self.assertRaises((IntegrityError, OperationalError)) as raised:
+            with engine.begin() as connection:
+                _execute_sql_file(
+                    connection,
+                    _PROJECT_ROOT / 'database/migrations/003-normalize-host-ids.sql')
+        self._assert_guard_error(raised, 'canonical_host_id_conflict_requires_manual_resolution')
+        with engine.connect() as connection:
+            remaining = [row[0] for row in connection.exec_driver_sql(
+                'SELECT host_id FROM installation_cleanup')]
+        self.assertCountEqual(remaining, [canonical, canonical.upper()])
+
     def test_cross_duplicate_identities_are_safely_deduplicated(self):
         """002 keeps one row per identity value and preserves cleanup handles."""
         self.assertCountEqual(
@@ -414,3 +537,16 @@ class TestLifecycleMySQLBehavior(behavior.TestInstallationLifecycle):
             session.query(RawHost).delete()
             session.commit()
         super().setUp()
+
+
+class TestMigration003SqlStructure(unittest.TestCase):
+    """默认 CI 无需 MySQL，也能校验 003 脚本的关键守卫与归一化写法。"""
+
+    def test_guards_and_normalization_are_present(self):
+        sql = (_PROJECT_ROOT / 'database/migrations/003-normalize-host-ids.sql').read_text(
+            encoding='utf-8')
+        self.assertIn('non_uuid_host_id_requires_manual_cleanup', sql)
+        self.assertIn('canonical_host_id_conflict_requires_manual_resolution', sql)
+        self.assertGreaterEqual(sql.count('LOWER(TRIM(host_id))'), 10)
+        self.assertNotIn('REGEXP_REPLACE(host_id', sql)
+        self.assertEqual(sql.count('START TRANSACTION'), 1)

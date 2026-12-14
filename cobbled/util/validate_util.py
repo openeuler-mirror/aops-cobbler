@@ -66,6 +66,8 @@ def run_ipmitool(bmc_ip, bmc_user_name, bmc_passwd, *command):
 
 _HOSTNAME_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 _MAC_ADDRESS = re.compile(r"^(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
+_HOST_ID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
+                      r'[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
 
 
 def _is_valid_hostname(value):
@@ -273,19 +275,21 @@ class HostChecker:
                 return ResUtil.failed(HostCons.CHECK_CLEANUP_STATE_TIPS)
 
     @staticmethod
-    def check_host_id(host_id):
-        if not host_id or not str(host_id).strip():
-            return ResUtil.failed(HostCons.CHECK_HOST_ID_TIPS)
-
-        host_id_str = str(host_id).strip()
-        pattern = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
-                             r'[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
-        if not pattern.fullmatch(host_id_str):
-            return ResUtil.failed(HostCons.CHECK_HOST_ID_TIPS)
-
+    def normalize_host_id(host_id):
+        """Return the canonical lowercase UUID, or None for an invalid value."""
+        if not isinstance(host_id, str):
+            return None
+        normalized = host_id.strip()
+        if not normalized or _HOST_ID.fullmatch(normalized) is None:
+            return None
         try:
-            uuid.UUID(host_id_str)
+            return str(uuid.UUID(normalized))
         except (ValueError, TypeError):
+            return None
+
+    @staticmethod
+    def check_host_id(host_id):
+        if HostChecker.normalize_host_id(host_id) is None:
             return ResUtil.failed(HostCons.CHECK_HOST_ID_TIPS)
 
     @staticmethod

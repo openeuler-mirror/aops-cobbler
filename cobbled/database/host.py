@@ -18,6 +18,7 @@ Description:
 
 
 import math
+import os
 
 from sqlalchemy import and_, asc, exists, func, or_
 from sqlalchemy.exc import SQLAlchemyError
@@ -26,8 +27,11 @@ from cobbled.database.proxy import MysqlProxy
 from cobbled.database.table import RawHost, InstallationCleanup
 from cobbled.log.log import LOGGER
 from cobbled.util.aes_util import AesUtil
-from cobbled.util.validate_util import is_empty_query_filter
+from cobbled.util.validate_util import HostChecker, is_empty_query_filter
 
+
+# 门禁通过后，DB 层已确认所有 host_id 为规范形态，delete_host 可跳过兼容探测。
+_canonical_host_ids_verified = False
 
 # Client-writable columns for a host. created_time and update_time are excluded
 # because the MySQL DDL supplies their defaults. installation_* columns are
@@ -68,6 +72,41 @@ def filter_host_fields(data: dict, allowed_fields: frozenset, *,
     return {key: value for key, value in data.items() if key in allowed_fields}
 
 
+class NonCanonicalHostIdError(RuntimeError):
+    """Deterministic startup failure: stored host_id values are not canonical."""
+
+
+def ensure_canonical_host_ids():
+    """Refuse to serve while legacy non-canonical host_id rows remain."""
+    global _canonical_host_ids_verified
+    if os.environ.get("AOPS_SKIP_HOST_ID_GATE") == "1":
+        LOGGER.warning("AOPS_SKIP_HOST_ID_GATE=1: skipping host_id canonicalization check")
+        return
+    try:
+        with HostProxy() as host_proxy:
+            for model in (RawHost, InstallationCleanup):
+                # 流式读取并在首个非法值处退出，避免每个 worker 把整列载入内存。
+                for row in host_proxy.session.query(model.host_id).yield_per(1000):
+                    normalized = HostChecker.normalize_host_id(row.host_id)
+                    if normalized is not None and normalized == row.host_id:
+                        continue
+                    raise NonCanonicalHostIdError(
+                        "aops-cobbler refuses to start: {table} has a non-canonical "
+                        "host_id value {value!r}. Run "
+                        "database/migrations/003-normalize-host-ids.sql before "
+                        "starting the service.".format(
+                            table=model.__tablename__, value=row.host_id))
+        _canonical_host_ids_verified = True
+    except RuntimeError:
+        raise
+    except SQLAlchemyError as error:
+        raise RuntimeError(
+            "aops-cobbler cannot verify host_id canonicalization because the "
+            "database is unavailable ({error}). Check the [mysql] configuration "
+            "and run database/migrations/003-normalize-host-ids.sql before "
+            "starting the service.".format(error=error)) from error
+
+
 class HostProxy(MysqlProxy):
     """
     Host related table operation
@@ -86,6 +125,12 @@ class HostProxy(MysqlProxy):
         host_data = filter_host_fields(params, HOST_INSERT_FIELDS, context="add_host")
         if not host_data.get("host_id"):
             host_data.pop("host_id", None)
+        else:
+            # 写入侧兜底：即使绕过 view 层，也不能把非规范 host_id 落库。
+            host_data["host_id"] = HostChecker.normalize_host_id(host_data["host_id"])
+            if host_data["host_id"] is None:
+                LOGGER.error("Invalid host_id supplied to add_host")
+                return False
         invalid_fields = sorted(
             field for field in HOST_REQUIRED_FIELDS
             if not isinstance(host_data.get(field), str) or not host_data[field]
@@ -109,6 +154,16 @@ class HostProxy(MysqlProxy):
         Returns:
             bool: True or False
         """
+        for host in host_list:
+            if not host.host_id:
+                # 与 add_host 一致：空串按缺省处理，交给模型生成 UUID。
+                host.host_id = None
+                continue
+            normalized = HostChecker.normalize_host_id(host.host_id)
+            if normalized is None:
+                LOGGER.error("Invalid host_id supplied to add_host_batch")
+                return False
+            host.host_id = normalized
         return self.add_batch(host_list)
 
     @staticmethod
@@ -324,6 +379,19 @@ class HostProxy(MysqlProxy):
         """
         return self.select(RawHost, {RawHost.host_ip == host_ip})
 
+    def query_existing_host_ids(self, host_ids: set):
+        """Return the subset of host_ids that already exists in the table."""
+        if not host_ids:
+            return True, set()
+        try:
+            rows = self.session.query(RawHost.host_id).filter(
+                RawHost.host_id.in_(host_ids)).all()
+            return True, {row.host_id for row in rows}
+        except SQLAlchemyError as error:
+            LOGGER.error(error)
+            self.session.rollback()
+            return False, set()
+
     def query_existing_identities(self, bmc_ips: set, host_macs: set):
         """Query existing BMC IPs and host MACs in one database round trip."""
         if not bmc_ips and not host_macs:
@@ -353,6 +421,23 @@ class HostProxy(MysqlProxy):
         try:
             hosts = (self.session.query(RawHost).filter(RawHost.host_id.in_(host_list))
                      .order_by(RawHost.host_id).with_for_update().all())
+            missing = {value for value in set(host_list) - {host.host_id for host in hosts}
+                       if isinstance(value, str)}
+            if missing and not _canonical_host_ids_verified:
+                # 区分两种未命中：按规范 id 漏掉的历史非规范行必须失败；
+                # 确实已删除的 id 保持 DELETE 幂等，不破坏重复删除语义。
+                # 用 lower() 覆盖全大写/混合大小写历史值（列是 utf8mb4_bin，
+                # 单纯 .upper() 会漏掉大小写混合的写法）；仅在未命中时补一次查询。
+                legacy = (self.session.query(RawHost.host_id)
+                          .filter(func.lower(RawHost.host_id).in_(missing))
+                          .first())
+                if legacy is not None:
+                    LOGGER.warning(
+                        "Delete missed legacy non-canonical host_id %r for %s; "
+                        "run database/migrations/003-normalize-host-ids.sql",
+                        legacy.host_id, sorted(missing))
+                    self.session.rollback()
+                    return False
             if any(self._installation_busy(host) for host in hosts):
                 self.session.rollback()
                 return False

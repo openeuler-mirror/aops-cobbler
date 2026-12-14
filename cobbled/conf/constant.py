@@ -80,6 +80,7 @@ class HostCons:
 
     BMC_IP_DUPLICATED_TIPS = "The bmc ip is duplicated."
     HOST_MAC_DUPLICATED_TIPS = "The host mac is duplicated."
+    HOST_ID_DUPLICATED_TIPS = "The host_id is duplicated."
 
     CHECK_HOST_EXITS_TIPS = "The host not exists."
     CHECK_HOST_NAME_TIPS = "The host_name can not be none and must comply with hostname rules."
