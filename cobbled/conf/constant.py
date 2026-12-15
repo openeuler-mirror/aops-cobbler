@@ -110,6 +110,9 @@ class ISOCons:
     CHECK_ISO_SUFFIX_TIPS = "The iso file suffix must be .iso."
     CHECK_ISO_EXITS_TIPS = "The iso file already exists in remote cobbler server."
     MOUNT_ISO_FAILED_TIPS = "Failed to mount the iso file."
+    IMPORT_ISO_FAILED_TIPS = "Failed to import the iso file into Cobbler."
+    DELETE_ISO_FAILED_TIPS = "Failed to delete the iso file from Cobbler."
+    QUERY_ISO_FAILED_TIPS = "Failed to query the iso files from Cobbler."
 
     UPLOAD_ISO_SUCCESS_TIPS = "The iso background import in progress, please refresh the query list later."
     DELETE_ISO_SUCCESS_TIPS = "The iso delete successfully."

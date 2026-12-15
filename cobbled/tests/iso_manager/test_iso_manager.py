@@ -24,7 +24,8 @@ import stat
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
+from xmlrpc.client import Fault
 
 from flask import Flask
 
@@ -217,6 +218,50 @@ class TestUploadISO(unittest.TestCase):
         response, remote_server = self._post_iso(is_mounted=True)
         self.assertEqual(200, response.get_json()['code'])
         remote_server.background_import.assert_called_once()
+
+    def _post_with_import_return(self, return_value):
+        remote = MagicMock()
+        remote.get_distro.return_value = None
+        remote.background_import.return_value = return_value
+        factory = MagicMock()
+        factory.get_remote_server.return_value = (remote, 'token')
+        with tempfile.TemporaryDirectory() as upload_dir, \
+                self.app.test_request_context('/cobbler/uploadISO', method='POST', data={
+                    'iso_name': 'demo', 'arch': 'x86_64',
+                    'file': (io.BytesIO(b'iso'), 'demo.iso')}), \
+                patch.object(view, 'upload_dir', upload_dir), \
+                patch.object(view, 'RemoteServer', return_value=factory), \
+                patch.object(view.os.path, 'ismount', return_value=False), \
+                patch.object(view.os, 'makedirs'), \
+                patch.object(view.subprocess, 'run'):
+            response = view.UploadISO().post()
+        return response
+
+    def test_upload_uses_bounded_remote_timeout(self):
+        remote = MagicMock()
+        remote.get_distro.return_value = None
+        with tempfile.TemporaryDirectory() as upload_dir, \
+                self.app.test_request_context('/cobbler/uploadISO', method='POST', data={
+                    'iso_name': 'demo', 'arch': 'x86_64',
+                    'file': (io.BytesIO(b'iso'), 'demo.iso')}), \
+                patch.object(view, 'upload_dir', upload_dir), \
+                patch.object(view, 'RemoteServer') as factory, \
+                patch.object(view.os.path, 'ismount', return_value=False), \
+                patch.object(view.os, 'makedirs'), \
+                patch.object(view.subprocess, 'run'):
+            factory.return_value.get_remote_server.return_value = (remote, 'token')
+            response = view.UploadISO().post()
+        self.assertEqual(200, response.status_code)
+        factory.assert_called_once_with(timeout=view.REMOTE_SERVER_TIMEOUT)
+
+    def test_background_import_none_is_success(self):
+        response = self._post_with_import_return(None)
+        self.assertEqual(200, response.get_json()['code'])
+
+    def test_background_import_false_is_failure(self):
+        response = self._post_with_import_return(False)
+        self.assertEqual(500, response.get_json()['code'])
+        self.assertEqual(ISOCons.IMPORT_ISO_FAILED_TIPS, response.get_json()['msg'])
 
     def test_unmount_failure_does_not_start_import(self):
         response, remote_server = self._post_iso(
@@ -450,7 +495,281 @@ class TestDeleteISO(unittest.TestCase):
             self.assertFalse(os.path.exists(txt_path))
 
 
+    def test_delete_uses_separate_longer_timeout_for_sync(self):
+        real_exists = os.path.exists
+        with tempfile.TemporaryDirectory() as upload_dir:
+            iso_path = os.path.join(upload_dir, 'demo-x86_64.iso')
+            with open(iso_path, 'wb') as f:
+                f.write(b'iso')
+            remote = MagicMock()
+            remote.get_distro.return_value = {'name': 'demo-x86_64'}
+            remote.get_distros.return_value = []
+            with self.app.test_request_context('/cobbler/deleteISO', method='POST',
+                                               json={'iso_name': 'demo', 'arch': 'x86_64'}), \
+                    patch.object(view, 'upload_dir', upload_dir), \
+                    patch.object(view, 'RemoteServer') as factory, \
+                    patch.object(view.os.path, 'ismount', return_value=False), \
+                    patch.object(view.os.path, 'exists',
+                                 side_effect=lambda path: False if path.startswith('/mnt/')
+                                 else real_exists(path)), \
+                    patch.object(view.os, 'rmdir'):
+                factory.return_value.get_remote_server.return_value = (remote, 'token')
+                response = view.DeleteISO().post()
+            self.assertEqual(200, response.status_code)
+            self.assertEqual(
+                [call(timeout=view.REMOTE_SERVER_TIMEOUT), call(timeout=view.SYNC_TIMEOUT)],
+                factory.call_args_list)
+
+    def test_sync_runs_even_when_distro_is_already_gone(self):
+        """上次 sync 超时后重试时 distro 已不存在，仍须再次 sync 收敛配置。"""
+        real_exists = os.path.exists
+        with tempfile.TemporaryDirectory() as upload_dir:
+            iso_path = os.path.join(upload_dir, 'demo-x86_64.iso')
+            with open(iso_path, 'wb') as f:
+                f.write(b'iso')
+            remote = MagicMock()
+            remote.get_distro.return_value = None
+            remote.get_distros.return_value = []
+            factory = MagicMock()
+            factory.get_remote_server.return_value = (remote, 'token')
+            with self.app.test_request_context('/cobbler/deleteISO', method='POST',
+                                               json={'iso_name': 'demo', 'arch': 'x86_64'}), \
+                    patch.object(view, 'upload_dir', upload_dir), \
+                    patch.object(view, 'RemoteServer', return_value=factory), \
+                    patch.object(view.os.path, 'ismount', return_value=False), \
+                    patch.object(view.os.path, 'exists',
+                                 side_effect=lambda path: False if path.startswith('/mnt/')
+                                 else real_exists(path)), \
+                    patch.object(view.os, 'rmdir'):
+                response = view.DeleteISO().post()
+            self.assertEqual(200, response.status_code)
+            remote.remove_distro.assert_not_called()
+            remote.sync.assert_called_once_with('token')
+            self.assertFalse(os.path.exists(iso_path))
+
+    def test_sync_failure_without_distro_still_keeps_files_for_retry(self):
+        real_exists = os.path.exists
+        with tempfile.TemporaryDirectory() as upload_dir:
+            iso_path = os.path.join(upload_dir, 'demo-x86_64.iso')
+            with open(iso_path, 'wb') as f:
+                f.write(b'iso')
+            remote = MagicMock()
+            remote.get_distro.return_value = None
+            remote.get_distros.return_value = []
+            remote.sync.return_value = False
+            factory = MagicMock()
+            factory.get_remote_server.return_value = (remote, 'token')
+            with self.app.test_request_context('/cobbler/deleteISO', method='POST',
+                                               json={'iso_name': 'demo', 'arch': 'x86_64'}), \
+                    patch.object(view, 'upload_dir', upload_dir), \
+                    patch.object(view, 'RemoteServer', return_value=factory), \
+                    patch.object(view.os.path, 'ismount', return_value=False), \
+                    patch.object(view.os.path, 'exists',
+                                 side_effect=lambda path: False if path.startswith('/mnt/')
+                                 else real_exists(path)), \
+                    patch.object(view.os, 'rmdir'):
+                response = view.DeleteISO().post()
+            self.assertEqual(500, response.status_code)
+            self.assertEqual(ISOCons.DELETE_ISO_FAILED_TIPS, response.get_json()['msg'])
+            self.assertTrue(os.path.exists(iso_path))
+
+    def test_already_removed_profile_does_not_block_delete(self):
+        real_exists = os.path.exists
+        with tempfile.TemporaryDirectory() as upload_dir:
+            iso_path = os.path.join(upload_dir, 'demo-x86_64.iso')
+            with open(iso_path, 'wb') as f:
+                f.write(b'iso')
+            remote = MagicMock()
+            remote.get_distro.return_value = {'name': 'demo-x86_64'}
+            remote.get_distros.return_value = []
+            remote.remove_profile.return_value = False
+            remote.get_profile.return_value = None
+            factory = MagicMock()
+            factory.get_remote_server.return_value = (remote, 'token')
+            with self.app.test_request_context('/cobbler/deleteISO', method='POST',
+                                               json={'iso_name': 'demo', 'arch': 'x86_64'}), \
+                    patch.object(view, 'upload_dir', upload_dir), \
+                    patch.object(view, 'RemoteServer', return_value=factory), \
+                    patch.object(view.os.path, 'ismount', return_value=False), \
+                    patch.object(view.os.path, 'exists',
+                                 side_effect=lambda path: False if path.startswith('/mnt/')
+                                 else real_exists(path)), \
+                    patch.object(view.os, 'rmdir'):
+                response = view.DeleteISO().post()
+            self.assertEqual(200, response.status_code)
+            remote.remove_distro.assert_called_once_with('demo-x86_64', 'token')
+            self.assertFalse(os.path.exists(iso_path))
+
+    def test_not_found_fault_from_remote_deletes_is_idempotent(self):
+        real_exists = os.path.exists
+        for failing_call in ('remove_profile', 'remove_distro'):
+            with self.subTest(failing_call=failing_call), tempfile.TemporaryDirectory() as upload_dir:
+                iso_path = os.path.join(upload_dir, 'demo-x86_64.iso')
+                with open(iso_path, 'wb') as f:
+                    f.write(b'iso')
+                remote = MagicMock()
+                remote.get_distro.side_effect = [{'name': 'demo-x86_64'}, None]
+                remote.get_profile.return_value = None
+                remote.get_distros.return_value = []
+                getattr(remote, failing_call).side_effect = Fault(1, 'object not found')
+                factory = MagicMock()
+                factory.get_remote_server.return_value = (remote, 'token')
+                with self.app.test_request_context('/cobbler/deleteISO', method='POST',
+                                                   json={'iso_name': 'demo', 'arch': 'x86_64'}), \
+                        patch.object(view, 'upload_dir', upload_dir), \
+                        patch.object(view, 'RemoteServer', return_value=factory), \
+                        patch.object(view.os.path, 'ismount', return_value=False), \
+                        patch.object(view.os.path, 'exists',
+                                     side_effect=lambda path: False if path.startswith('/mnt/')
+                                     else real_exists(path)), \
+                        patch.object(view.os, 'rmdir'):
+                    response = view.DeleteISO().post()
+                self.assertEqual(200, response.status_code)
+                remote.remove_distro.assert_called_once_with('demo-x86_64', 'token')
+                remote.sync.assert_called_once_with('token')
+                self.assertFalse(os.path.exists(iso_path))
+
+    def test_falsy_remove_distro_is_ok_when_distro_is_gone(self):
+        real_exists = os.path.exists
+        with tempfile.TemporaryDirectory() as upload_dir:
+            iso_path = os.path.join(upload_dir, 'demo-x86_64.iso')
+            with open(iso_path, 'wb') as f:
+                f.write(b'iso')
+            remote = MagicMock()
+            remote.get_distro.side_effect = [{'name': 'demo-x86_64'}, None]
+            remote.get_distros.return_value = []
+            remote.remove_distro.return_value = False
+            factory = MagicMock()
+            factory.get_remote_server.return_value = (remote, 'token')
+            with self.app.test_request_context('/cobbler/deleteISO', method='POST',
+                                               json={'iso_name': 'demo', 'arch': 'x86_64'}), \
+                    patch.object(view, 'upload_dir', upload_dir), \
+                    patch.object(view, 'RemoteServer', return_value=factory), \
+                    patch.object(view.os.path, 'ismount', return_value=False), \
+                    patch.object(view.os.path, 'exists',
+                                 side_effect=lambda path: False if path.startswith('/mnt/')
+                                 else real_exists(path)), \
+                    patch.object(view.os, 'rmdir'):
+                response = view.DeleteISO().post()
+            self.assertEqual(200, response.status_code)
+            self.assertFalse(os.path.exists(iso_path))
+
+    def test_unrelated_fault_with_not_found_word_is_not_swallowed(self):
+        real_exists = os.path.exists
+        with tempfile.TemporaryDirectory() as upload_dir:
+            iso_path = os.path.join(upload_dir, 'demo-x86_64.iso')
+            with open(iso_path, 'wb') as f:
+                f.write(b'iso')
+            remote = MagicMock()
+            remote.get_distro.return_value = {'name': 'demo-x86_64'}
+            remote.get_distros.return_value = []
+            remote.remove_profile.side_effect = Fault(2, 'network not found')
+            factory = MagicMock()
+            factory.get_remote_server.return_value = (remote, 'token')
+            with self.app.test_request_context('/cobbler/deleteISO', method='POST',
+                                               json={'iso_name': 'demo', 'arch': 'x86_64'}), \
+                    patch.object(view, 'upload_dir', upload_dir), \
+                    patch.object(view, 'RemoteServer', return_value=factory), \
+                    patch.object(view.os.path, 'ismount', return_value=False), \
+                    patch.object(view.os.path, 'exists',
+                                 side_effect=lambda path: False if path.startswith('/mnt/')
+                                 else real_exists(path)), \
+                    patch.object(view.os, 'rmdir'):
+                response = view.DeleteISO().post()
+            self.assertEqual(500, response.status_code)
+            self.assertTrue(os.path.exists(iso_path))
+
+    def test_non_missing_fault_still_fails_delete(self):
+        real_exists = os.path.exists
+        with tempfile.TemporaryDirectory() as upload_dir:
+            iso_path = os.path.join(upload_dir, 'demo-x86_64.iso')
+            with open(iso_path, 'wb') as f:
+                f.write(b'iso')
+            remote = MagicMock()
+            remote.get_distro.return_value = {'name': 'demo-x86_64'}
+            remote.get_distros.return_value = []
+            remote.remove_distro.side_effect = Fault(2, 'permission denied')
+            factory = MagicMock()
+            factory.get_remote_server.return_value = (remote, 'token')
+            with self.app.test_request_context('/cobbler/deleteISO', method='POST',
+                                               json={'iso_name': 'demo', 'arch': 'x86_64'}), \
+                    patch.object(view, 'upload_dir', upload_dir), \
+                    patch.object(view, 'RemoteServer', return_value=factory), \
+                    patch.object(view.os.path, 'ismount', return_value=False), \
+                    patch.object(view.os.path, 'exists',
+                                 side_effect=lambda path: False if path.startswith('/mnt/')
+                                 else real_exists(path)), \
+                    patch.object(view.os, 'rmdir'):
+                response = view.DeleteISO().post()
+            self.assertEqual(500, response.status_code)
+            self.assertTrue(os.path.exists(iso_path))
+
+    def test_remote_mutation_failure_returns_500_and_keeps_local_files(self):
+        real_exists = os.path.exists
+        for failing_call in ('remove_profile', 'remove_distro', 'sync'):
+            with self.subTest(failing_call=failing_call), tempfile.TemporaryDirectory() as upload_dir:
+                iso_path = os.path.join(upload_dir, 'demo-x86_64.iso')
+                with open(iso_path, 'wb') as f:
+                    f.write(b'iso')
+                remote = MagicMock()
+                remote.get_distro.return_value = {'name': 'demo-x86_64'}
+                remote.get_distros.return_value = []
+                getattr(remote, failing_call).return_value = False
+                factory = MagicMock()
+                factory.get_remote_server.return_value = (remote, 'token')
+                with self.app.test_request_context('/cobbler/deleteISO', method='POST',
+                                                   json={'iso_name': 'demo', 'arch': 'x86_64'}), \
+                        patch.object(view, 'upload_dir', upload_dir), \
+                        patch.object(view, 'RemoteServer', return_value=factory), \
+                        patch.object(view.os.path, 'ismount', return_value=False), \
+                        patch.object(view.os.path, 'exists',
+                                     side_effect=lambda path: False if path.startswith('/mnt/')
+                                     else real_exists(path)), \
+                        patch.object(view.os, 'rmdir') as rmdir:
+                    response = view.DeleteISO().post()
+                self.assertEqual(500, response.status_code)
+                self.assertEqual(ISOCons.DELETE_ISO_FAILED_TIPS, response.get_json()['msg'])
+                # 远端失败时保留本地文件，保证下一次请求可以重试。
+                self.assertTrue(os.path.exists(iso_path))
+                rmdir.assert_not_called()
+
+    def test_none_returns_from_remote_mutations_are_success(self):
+        real_exists = os.path.exists
+        with tempfile.TemporaryDirectory() as upload_dir:
+            iso_path = os.path.join(upload_dir, 'demo-x86_64.iso')
+            with open(iso_path, 'wb') as f:
+                f.write(b'iso')
+            remote = MagicMock()
+            remote.get_distro.return_value = {'name': 'demo-x86_64'}
+            remote.get_distros.return_value = []
+            remote.remove_profile.return_value = None
+            remote.remove_distro.return_value = None
+            remote.sync.return_value = None
+            factory = MagicMock()
+            factory.get_remote_server.return_value = (remote, 'token')
+            with self.app.test_request_context('/cobbler/deleteISO', method='POST',
+                                               json={'iso_name': 'demo', 'arch': 'x86_64'}), \
+                    patch.object(view, 'upload_dir', upload_dir), \
+                    patch.object(view, 'RemoteServer', return_value=factory), \
+                    patch.object(view.os.path, 'ismount', return_value=False), \
+                    patch.object(view.os.path, 'exists',
+                                 side_effect=lambda path: False if path.startswith('/mnt/')
+                                 else real_exists(path)), \
+                    patch.object(view.os, 'rmdir'):
+                response = view.DeleteISO().post()
+            self.assertEqual(200, response.status_code)
+            self.assertFalse(os.path.exists(iso_path))
+
+
 class TestQueryISO(unittest.TestCase):
+    def setUp(self):
+        self.app = Flask(__name__)
+        self.app_context = self.app.app_context()
+        self.app_context.push()
+
+    def tearDown(self):
+        self.app_context.pop()
+
     def test_reads_architecture_specific_metadata_and_legacy_fallback(self):
         with tempfile.TemporaryDirectory() as upload_dir:
             for filename, data in [('demo-x86_64.iso', b'x86'),
@@ -472,11 +791,39 @@ class TestQueryISO(unittest.TestCase):
             self.assertEqual(['x86-hash', 'legacy-hash'],
                              [item['iso_sha256_value'] for item in result])
 
-    def test_remote_error_returns_empty_list(self):
+    def test_sort_tolerates_missing_ctime(self):
+        remote = MagicMock()
+        remote.get_distros.return_value = [
+            {'name': 'no-ctime-x86_64', 'arch': 'x86_64'},
+            {'name': 'timed-x86_64', 'arch': 'x86_64', 'ctime': 1}]
+        factory = MagicMock()
+        factory.get_remote_server.return_value = (remote, 'token')
+        with patch.object(view, 'RemoteServer', return_value=factory):
+            result = view.QueryISO().get()
+        self.assertEqual(['timed.iso', 'no-ctime.iso'],
+                         [item['iso_name'] for item in result])
+
+    def test_one_bad_local_entry_does_not_fail_whole_list(self):
+        remote = MagicMock()
+        remote.get_distros.return_value = [
+            {'name': 'good-x86_64', 'arch': 'x86_64', 'ctime': 2},
+            {'name': 'bad-x86_64', 'arch': 'x86_64', 'ctime': 1}]
+        factory = MagicMock()
+        factory.get_remote_server.return_value = (remote, 'token')
+        with patch.object(view, 'RemoteServer', return_value=factory), \
+                patch.object(view.FileUtil, 'get_file_size',
+                             side_effect=[10, RuntimeError('disk error')]):
+            result = view.QueryISO().get()
+        self.assertEqual(1, len(result))
+        self.assertEqual('good.iso', result[0]['iso_name'])
+
+    def test_remote_error_returns_error_envelope(self):
         remote = MagicMock()
         remote.get_distros.side_effect = RuntimeError('cobbler unavailable')
         factory = MagicMock()
         factory.get_remote_server.return_value = (remote, 'token')
         with patch.object(view, 'RemoteServer', return_value=factory):
-            result = view.QueryISO().get()
-        self.assertEqual([], result)
+            response = view.QueryISO().get()
+        self.assertEqual(500, response.status_code)
+        self.assertEqual(500, response.get_json()['code'])
+        self.assertEqual(ISOCons.QUERY_ISO_FAILED_TIPS, response.get_json()['msg'])
