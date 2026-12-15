@@ -135,6 +135,8 @@ class QueryKickstart(JsonObjectResource):
     def post(self):
         LOGGER.info("start to query kickstart file")
         ks_name = request.json.get("ks_name")
+        if ks_name not in (None, "") and not isinstance(ks_name, str):
+            return ResUtil.failed(KsCons.CHECK_KS_NAME_TIPS)
         ks_list = os.listdir(ks_dir)
 
         ks_arr = []
