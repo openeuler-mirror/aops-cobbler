@@ -605,7 +605,7 @@ curl -s -X POST -H "Content-Type: application/json" \
   - `400`：`bmc_ip` 非法、`installation_round` 缺失或格式错误、`result` 无效，或主机不存在/轮次不匹配。
   - `500`：`{"code": 500, "msg": "安装结果保存失败，请重试"}`
 
-> 轮次隔离、并发加锁与后台清理重试细节见 [安装收尾与升级](./installation-cleanup.md)。
+> 轮次隔离、并发加锁与后台清理重试的实现见 [cobbled/install_manager/lifecycle.py](../cobbled/install_manager/lifecycle.py)；存量数据库的升级脚本见 [database/migrations/001-installation-cleanup.sql](../database/migrations/001-installation-cleanup.sql)。
 
 ```bash
 curl -s -X POST -H "Content-Type: application/json" \
