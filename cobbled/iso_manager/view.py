@@ -21,6 +21,7 @@ import os
 import stat
 import subprocess
 import tempfile
+from xmlrpc.client import Fault
 
 from flask import request
 from flask_restful import Resource
@@ -38,6 +39,42 @@ from cobbled.util.validate_util import ISOChecker
 upload_dir = configuration.iso.get("UPLOAD_DIR")
 if not os.path.exists(upload_dir):
     FileUtil.makedirs(upload_dir)
+
+REMOTE_SERVER_TIMEOUT = 30
+# Cobbler sync 可能耗时较长，单独使用更宽松的超时，避免被 30s socket 超时中断。
+SYNC_TIMEOUT = 300
+
+
+def sync_remote_cobbler():
+    """Run Cobbler sync on its own connection/timeout; True means success."""
+    try:
+        server, token = RemoteServer(timeout=SYNC_TIMEOUT).get_remote_server()
+        return server.sync(token) is not False
+    except Exception as error:
+        LOGGER.error("Cobbler sync failed: %s", error)
+        return False
+
+
+def _cobbler_object_missing(error):
+    """Cobbler raises a Fault when deleting an already-absent object."""
+    if not isinstance(error, Fault):
+        return False
+    detail = str(getattr(error, 'faultString', '')).lower()
+    # 只接受明确指向对象不存在的消息，避免把无关错误当成已完成删除。
+    return any(marker in detail for marker in (
+        'object not found', 'profile not found', 'distro not found',
+        'no such object', 'no such profile', 'no such distro'))
+
+
+def _remote_object_exists(lookup, name):
+    """Check whether a Cobbler object still exists; a missing-object Fault means gone."""
+    try:
+        target = lookup(name)
+    except Exception as error:
+        if _cobbler_object_missing(error):
+            return False
+        raise
+    return bool(target and target != '~')
 
 
 def iso_paths(iso_name, arch):
@@ -102,7 +139,7 @@ class UploadISO(Resource):
         try:
             # 判断该镜像文件是否已经上传
             distro_name = iso_name + "-" + arch
-            remote_server, token = RemoteServer().get_remote_server()
+            remote_server, token = RemoteServer(timeout=REMOTE_SERVER_TIMEOUT).get_remote_server()
             target = remote_server.get_distro(distro_name)
             if target and target != '~':
                 LOGGER.error("The iso file already exists in remote cobbler server.")
@@ -137,7 +174,10 @@ class UploadISO(Resource):
                 "arch": arch
             }
             try:
-                remote_server.background_import(options, token)
+                # Cobbler 的后台导入成功时可返回 None（异步任务无返回值），
+                # 只有显式 False 才算失败，避免把正常受理误报成 500。
+                if remote_server.background_import(options, token) is False:
+                    raise RuntimeError(ISOCons.IMPORT_ISO_FAILED_TIPS)
             except Exception:
                 # A failed import may not create a distro, so leave the mount
                 # available for a later retry whenever cleanup succeeds.
@@ -166,24 +206,34 @@ class QueryISO(Resource):
         LOGGER.info("start to query iso file")
         rep_arr = []
         try:
-            remote_server, token = RemoteServer().get_remote_server()
+            remote_server, token = RemoteServer(timeout=REMOTE_SERVER_TIMEOUT).get_remote_server()
             distros = remote_server.get_distros()
             # 按照导入时间进行降序排列
-            distros = sorted(distros, key=lambda x: x.get("ctime"), reverse=True)
+            # ctime 可能缺失或为 None，排序键统一为可比元组，避免击穿整份列表。
+            distros = sorted(
+                distros,
+                key=lambda x: (x.get("ctime") is not None, x.get("ctime") or 0),
+                reverse=True)
             for distro in distros:
-                arch = distro["arch"]
-                iso_name = distro["name"]
-                idx = iso_name.rfind('-' + arch)
-                if idx != -1:
-                    iso_name = iso_name[:idx]
-                iso_path, txt_path = existing_iso_paths(iso_name, arch)
-                rep_data = {"iso_name": iso_name + '.iso',
-                            "arch": arch,
-                            "iso_size": FileUtil.get_file_size(iso_path),
-                            "iso_sha256_value": FileUtil.read_file_content(txt_path)}
-                rep_arr.append(rep_data)
+                try:
+                    arch = distro["arch"]
+                    iso_name = distro["name"]
+                    idx = iso_name.rfind('-' + arch)
+                    if idx != -1:
+                        iso_name = iso_name[:idx]
+                    iso_path, txt_path = existing_iso_paths(iso_name, arch)
+                    rep_data = {"iso_name": iso_name + '.iso',
+                                "arch": arch,
+                                "iso_size": FileUtil.get_file_size(iso_path),
+                                "iso_sha256_value": FileUtil.read_file_content(txt_path)}
+                    rep_arr.append(rep_data)
+                except Exception as item_error:
+                    # 单条本地元数据读取失败不应让整份 ISO 列表返回 500。
+                    LOGGER.warning("Skip iso entry %s: %s", distro.get('name'), item_error)
         except Exception as e:
             LOGGER.error(f'fail to query iso file:{str(e)}')
+            # 远端失败不能伪装成“没有 ISO”，否则前端无法显示真实错误。
+            return ResUtil.success_or_failed(500, ISOCons.QUERY_ISO_FAILED_TIPS)
         return rep_arr
 
 
@@ -208,7 +258,7 @@ class DeleteISO(JsonObjectResource):
         try:
             # 从Cobbler服务端删除
             distro_name = iso_name + "-" + arch
-            remote_server, token = RemoteServer().get_remote_server()
+            remote_server, token = RemoteServer(timeout=REMOTE_SERVER_TIMEOUT).get_remote_server()
             target = remote_server.get_distro(distro_name)
             has_distro = bool(target and target != '~')
             iso_absolute_path, txt_absolute_path = iso_paths(iso_name, arch)
@@ -234,12 +284,43 @@ class DeleteISO(JsonObjectResource):
                                capture_output=True, text=True)
 
             if has_distro:
-                remote_server.remove_profile(distro_name, token)
-                remote_server.remove_distro(distro_name, token)
-                remote_server.sync(token)
+                # 与 background_import 一致：显式 False 才是失败，None 视为成功。
+                # xmlrpc 下“对象不存在”通常抛 Fault，而不是返回 False；部分失败重试时
+                # 已删除的对象应按成功处理，否则永远卡在 500。
+                # xmlrpc 下“对象不存在”可能抛 Fault 而非返回 False；两种形态
+                # 都统一用存在性复查判定，避免异常分支绕过校验。
+                try:
+                    profile_removed = remote_server.remove_profile(distro_name, token)
+                except Exception as error:
+                    if not _cobbler_object_missing(error):
+                        raise
+                    profile_removed = False
+                if profile_removed is False and _remote_object_exists(
+                        remote_server.get_profile, distro_name):
+                    raise RuntimeError(ISOCons.DELETE_ISO_FAILED_TIPS)
+                try:
+                    distro_removed = remote_server.remove_distro(distro_name, token)
+                except Exception as error:
+                    if not _cobbler_object_missing(error):
+                        raise
+                    distro_removed = False
+                if distro_removed is False and _remote_object_exists(
+                        remote_server.get_distro, distro_name):
+                    raise RuntimeError(ISOCons.DELETE_ISO_FAILED_TIPS)
 
+            # sync 每次都尝试：上次 sync 超时后重试时 distro 已不存在，仍可收敛配置。
+            # sync 失败必须返回失败并保留本地文件，下一次删除请求才会再次 sync；
+            # 降级为告警会造成“删除成功但配置未收敛”的假成功并切断重试。
+            if not sync_remote_cobbler():
+                raise RuntimeError(ISOCons.DELETE_ISO_FAILED_TIPS)
+
+            # 远端确认删除成功后才清理本地文件；失败时保留文件，保证可重试自愈。
             if os.path.exists(iso_mount_path):
-                os.rmdir(iso_mount_path)
+                try:
+                    os.rmdir(iso_mount_path)
+                except OSError as cleanup_error:
+                    LOGGER.warning("Failed to remove iso mount dir %s: %s",
+                                   iso_mount_path, cleanup_error)
 
             if os.path.exists(iso_absolute_path):
                 os.remove(iso_absolute_path)
