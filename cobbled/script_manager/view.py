@@ -100,14 +100,18 @@ class QueryScript(JsonObjectResource):
     def post(self):
         LOGGER.info("start to query script file")
         script_name = request.json.get("script_name")
+        if script_name not in (None, "") and not isinstance(script_name, str):
+            return ResUtil.failed(ScriptCons.CHECK_SCRIPT_NAME_TIPS)
         script_list = os.listdir(upload_dir)
 
         script_arr = []
         for script in script_list:
+            if not script.endswith(".sh"):
+                continue
             if script_name and script_name not in script:
                 continue
             script_full_path = os.path.join(upload_dir, script)
-            if os.path.exists(script_full_path):
+            if os.path.isfile(script_full_path):
                 rep_data = {"script_name": script,
                             "script_content": FileUtil.read_file_content(script_full_path)}
                 script_arr.append(rep_data)
