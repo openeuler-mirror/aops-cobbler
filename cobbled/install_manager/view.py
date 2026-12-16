@@ -20,17 +20,24 @@ Description: Restful APIs for auto install os
 import os.path
 import zipfile
 from datetime import datetime
+from functools import partial
+from io import BytesIO
 from uuid import UUID
 
-from cobbled.install_manager.lifecycle import InstallationConflict, InstallationLifecycle
-from io import BytesIO
-
 from flask import request, send_file
+from sqlalchemy.exc import SQLAlchemyError
 
 from cobbled.conf import configuration
 from cobbled.conf.constant import InstallCons
 from cobbled.database.host import HostProxy
+from cobbled.install_manager.lifecycle import InstallationConflict, InstallationLifecycle
 from cobbled.install_manager.power import IPMIPower
+from cobbled.install_manager.timeout import (
+    InstallTimeoutPolicy,
+    check_install_log_dir,
+    evaluate_installation_timeout,
+    probe_install_log,
+)
 from cobbled.install_manager.workflow import (
     CancelInstallationWorkflow,
     InstallationSettings,
@@ -53,9 +60,6 @@ ks_dir = os.path.join(configuration.ks.get("HTTP_DIR"), "ks")
 
 # 从配置文件里获取脚本文件保存地址
 script_dir = configuration.script.get("SCRIPT_DIR")
-
-# 从配置文件里获取操作系统已安装时间的上限值
-os_installed_time = configuration.host.get("OS_INSTALLED_TIME")
 
 # 从配置文件里获取操作系统安装日志存放路径
 os_install_log_dir = configuration.host.get("OS_INSTALL_LOG_DIR")
@@ -221,8 +225,44 @@ def host_scheduler():
                 lambda: RemoteServer(timeout=30).get_remote_server())
 
 
+class _InstallLogScan:
+    def __init__(self, log_dir):
+        self.log_dir = log_dir
+        self.checked = False
+        self.directory_error = None
+
+    def probe(self, host_name, host_id):
+        if self.directory_error is not None:
+            return self.directory_error
+        if not self.checked:
+            self.directory_error = check_install_log_dir(self.log_dir)
+            self.checked = True
+        if self.directory_error is None:
+            result = probe_install_log(self.log_dir, host_name, host_id)
+            if not result.is_directory_error:
+                if result.status == "error":
+                    LOGGER.warning("Cannot probe installation log for host %s: %s", host_id, result.error_type)
+                return result
+            self.directory_error = result
+
+        LOGGER.warning("Installation log directory unavailable: %s (%s)",
+                       self.log_dir, self.directory_error.error_type)
+        return self.directory_error
+
+
 def _check_installation_status(host_proxy):
     LOGGER.info("start to execute scheduled tasks to check if the os has failed to install.")
+    settings = configuration.host
+    total_minutes = settings["OS_INSTALLED_TIME"]
+    if type(total_minutes) is not int:
+        raise ValueError("OS_INSTALLED_TIME must be an integer")
+    policy = InstallTimeoutPolicy(
+        total_timeout_seconds=total_minutes * 60,
+        enable_log_check=settings["ENABLE_INSTALL_LOG_CHECK"],
+        log_startup_timeout_seconds=settings["INSTALL_LOG_STARTUP_TIMEOUT"],
+        log_stall_timeout_seconds=settings["INSTALL_LOG_STALL_TIMEOUT"],
+    )
+    logs = _InstallLogScan(settings["OS_INSTALL_LOG_DIR"])
     lifecycle = InstallationLifecycle(host_proxy.session)
     after_update_time = None
     after_host_id = None
@@ -247,31 +287,59 @@ def _check_installation_status(host_proxy):
         after_update_time = hosts[-1].update_time
         after_host_id = hosts[-1].host_id
 
-        snapshots = [(host.host_id, host.installation_round, host.host_name,
-                      host.installation_started_at or host.update_time) for host in hosts]
-        for host_id, round_id, host_name, started_at in snapshots:
-            interval_seconds = (datetime.now() - started_at).total_seconds()
-            if interval_seconds < 300:
+        snapshots = [
+            (host.host_id, host.installation_round, host.installation_system,
+             host.host_name, host.installation_started_at, host.update_time)
+            for host in hosts
+        ]
+        for host_id, round_id, installation_system, host_name, raw_started_at, update_time in snapshots:
+            if not round_id:
+                LOGGER.error("Legacy installation requires manual cleanup: %s", host_id)
+                continue
+            if not installation_system:
+                LOGGER.error("Missing installation system for host %s (round %s)", host_id, round_id)
+                continue
+            reference_started_at = raw_started_at or update_time
+            if reference_started_at is None:
+                LOGGER.error("Missing installation reference time for host %s (round %s)", host_id, round_id)
                 continue
 
-            # 检查日志文件是否存在，如果5分钟后安装日志还未生成，则说明已经安装失败。
-            # 状态为装机中，日志文件也已经生成，但是日志文件内容却不再更新，则说明也是安装失败的
-            # 如果安装时间已经超过了30分钟，状态依然是装机中，则按照安装失败来处理。
-            os_install_log_path = os.path.join(
-                os_install_log_dir,
-                host_name + "-" + str(host_id) + ".log")
-            if not os.path.exists(os_install_log_path) \
-                    or (datetime.now() - datetime.fromtimestamp(
-                        os.path.getmtime(os_install_log_path))).total_seconds() > 120 \
-                    or interval_seconds > os_installed_time * 60:
-                if not round_id:
-                    LOGGER.error("Legacy installation requires manual cleanup: %s", host_id)
-                    continue
-                try:
-                    lifecycle.finish(host_id, round_id, succeeded=False, expected_started_at=started_at)
-                except InstallationConflict:
-                    # 扫描后已开始新轮次；不能结束新安装。
-                    continue
+            now = datetime.now()
+            decision = evaluate_installation_timeout(
+                reference_started_at=reference_started_at,
+                now=now,
+                policy=policy,
+                in_preparation=raw_started_at is None,
+                probe_log=partial(logs.probe, host_name, host_id),
+            )
+            if not decision.timed_out:
+                continue
+            try:
+                changed = lifecycle.finish(
+                    host_id, round_id, succeeded=False, expected_started_at=raw_started_at)
+            except InstallationConflict:
+                continue
+            except SQLAlchemyError:
+                host_proxy.session.rollback()
+                LOGGER.exception("Failed to persist installation timeout for host %s (round %s)", host_id, round_id)
+                continue
+
+            if changed:
+                LOGGER.warning(
+                    "Installation timed out for host %s (round %s): reason=%s elapsed=%.1fs idle=%s stale_log_ignored=%s",
+                    host_id,
+                    round_id,
+                    decision.reason,
+                    decision.elapsed_seconds,
+                    f"{decision.idle_seconds:.1f}s" if decision.idle_seconds is not None else "n/a",
+                    decision.stale_log_ignored,
+                )
+            else:
+                LOGGER.debug(
+                    "Skipped timeout transition for host %s (round %s): host already finished",
+                    host_id,
+                    round_id,
+                )
 
         if len(hosts) < HOST_SCHEDULER_BATCH_SIZE:
             break

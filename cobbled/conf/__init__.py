@@ -18,6 +18,7 @@ Description: manager configuration
 
 
 import configparser
+import copy
 import math
 import os
 import re
@@ -26,6 +27,20 @@ from cobbled.conf import default_config
 from cobbled.conf.constant import ConfigCons
 
 MULTIPLICATION_EXPRESSION = re.compile(r"\d+(?:\s*\*\s*\d+)+")
+_NON_EMPTY_OPTIONS = {
+    ("host", "ENABLE_INSTALL_LOG_CHECK"),
+    ("host", "OS_INSTALLED_TIME"),
+    ("host", "SCHEDULER_INTERVAL_TIME"),
+    ("host", "INSTALL_LOG_STARTUP_TIMEOUT"),
+    ("host", "INSTALL_LOG_STALL_TIMEOUT"),
+}
+_INT_BOUNDS = {
+    ("host", "RPM_SEARCH_TIMEOUT"): (1, 30),
+    ("host", "OS_INSTALLED_TIME"): (1, None),
+    ("host", "SCHEDULER_INTERVAL_TIME"): (1, 59),
+    ("host", "INSTALL_LOG_STARTUP_TIMEOUT"): (1, None),
+    ("host", "INSTALL_LOG_STALL_TIMEOUT"): (1, None),
+}
 
 
 class Config:
@@ -45,7 +60,8 @@ class Config:
 
         if default is not None:
             for config in dir(default):
-                setattr(self, config, getattr(default, config))
+                value = getattr(default, config)
+                setattr(self, config, copy.deepcopy(value) if isinstance(value, dict) else value)
 
         if os.path.exists(config_file):
             self.read_config(config_file)
@@ -70,11 +86,10 @@ class Config:
         section_defaults = getattr(default_config, section, {})
         if not isinstance(section_defaults, dict):
             section_defaults = {}
-        for option in conf.items(section):
-            try:
-                (key, value) = option
-            except IndexError:
-                continue
+        for key, value in conf.items(section):
+            option = (section, key.upper())
+            if option in _NON_EMPTY_OPTIONS and not value.strip():
+                raise ValueError(f"{key} must not be empty")
             if not value:
                 continue
             value_type = type(section_defaults.get(key.upper()))
@@ -83,8 +98,12 @@ class Config:
                     value = math.prod(int(factor.strip()) for factor in value.split("*"))
                 else:
                     value = int(value)
-                if section == "host" and key.upper() == "RPM_SEARCH_TIMEOUT" and not 1 <= value <= 30:
-                    raise ValueError("rpm_search_timeout must be between 1 and 30 seconds")
+                if option in _INT_BOUNDS:
+                    minimum, maximum = _INT_BOUNDS[option]
+                    if maximum is None and value < minimum:
+                        raise ValueError(f"{key} must be at least {minimum}")
+                    if maximum is not None and not minimum <= value <= maximum:
+                        raise ValueError(f"{key} must be between {minimum} and {maximum}")
             elif value_type is bool:
                 value = conf.getboolean(section, key)
             temp_config[key.upper()] = value

@@ -54,7 +54,7 @@ class TestInstallationLifecycle(unittest.TestCase):
         return self.session.get(RawHost, 'host-1')
 
     def finish(self, succeeded=True):
-        self.lifecycle.finish('host-1', self.round_id, succeeded=succeeded)
+        return self.lifecycle.finish('host-1', self.round_id, succeeded=succeeded)
 
     def test_completion_is_durable_and_does_not_call_remote(self):
         self.lifecycle.notify('192.0.2.1', self.round_id, '192.0.2.100')
@@ -78,23 +78,23 @@ class TestInstallationLifecycle(unittest.TestCase):
         self.assertEqual(self.session.query(InstallationCleanup).count(), 0)
 
     def test_duplicate_notification_does_not_reset_completed_cleanup(self):
-        self.finish()
+        self.assertIs(self.finish(), True)
         self.lifecycle.clean_due(self.connect)
-        self.finish()
+        self.assertIs(self.finish(), False)
         self.lifecycle.clean_due(self.connect)
         self.assertEqual(self.session.query(InstallationCleanup).count(), 1)
         self.assertEqual(self.task().state, 'done')
         self.remote.remove_system.assert_called_once_with(self.system_name, 'token')
 
     def test_completed_installation_wins_over_timeout(self):
-        self.finish()
-        self.finish(succeeded=False)
+        self.lifecycle.notify('192.0.2.1', self.round_id, '192.0.2.100')
+        self.assertIs(self.finish(succeeded=False), False)
         self.assertEqual(self.host().status, 1)
 
     def test_late_current_round_completion_overrides_timeout(self):
-        self.finish(succeeded=False)
+        self.assertIs(self.finish(succeeded=False), True)
         self.assertEqual(self.host().status, 4)
-        self.finish()
+        self.assertIs(self.finish(), True)
         self.assertEqual(self.host().status, 1)
         self.assertEqual(self.session.query(InstallationCleanup).count(), 1)
 
@@ -177,6 +177,7 @@ class TestInstallationLifecycle(unittest.TestCase):
         self.assertEqual(self.host().update_time, old_time)
 
     def test_new_start_time_invalidates_timeout_snapshot(self):
+        self.lifecycle.prepare_start('host-1', self.round_id, '192.0.2.2')
         snapshot = self.host().installation_started_at
         self.now += timedelta(minutes=1)
         self.lifecycle.prepare_start('host-1', self.round_id, '192.0.2.2')
@@ -184,6 +185,24 @@ class TestInstallationLifecycle(unittest.TestCase):
             self.lifecycle.finish('host-1', self.round_id, succeeded=False,
                                   expected_started_at=snapshot)
         self.assertEqual(self.host().status, 3)
+
+    def test_prepare_start_invalidates_preparation_snapshot(self):
+        self.assertIsNone(self.host().installation_started_at)
+        self.now += timedelta(minutes=1)
+        self.lifecycle.prepare_start('host-1', self.round_id, '192.0.2.2')
+        self.assertEqual(self.host().installation_started_at, self.now)
+        with self.assertRaises(InstallationConflict):
+            self.lifecycle.finish('host-1', self.round_id, succeeded=False,
+                                  expected_started_at=None)
+        self.assertEqual(self.host().status, 3)
+        self.assertEqual(self.session.query(InstallationCleanup).count(), 0)
+
+    def test_preparation_timeout_can_finish_before_start(self):
+        changed = self.lifecycle.finish('host-1', self.round_id, succeeded=False,
+                                        expected_started_at=None)
+        self.assertIs(changed, True)
+        self.assertEqual(self.host().status, 4)
+        self.assertEqual(self.task().state, 'pending')
 
     def test_closed_round_cannot_prepare_or_reset_host(self):
         self.finish(succeeded=False)

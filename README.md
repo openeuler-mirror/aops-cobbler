@@ -216,9 +216,12 @@ sudo yum remove -y aops-cobbler
 | `[host] os_start_ip / os_end_ip / subnet_mask` | 示例地址范围 / `24` | 可分配的装机 IP 范围与掩码，与实际装机网段一致；装机请求也可按主机指定静态 `host_ip` 或复用已有地址。 |
 | `[host] gateway` | 空 | 可选静态网关。留空时沿用装机网卡当前默认路由；无默认路由则保留网卡原有网关配置；原有配置也没有时不写网关。装机请求中的 `gateway` 会覆盖此项。 |
 | `[host] check_bmc_connection` | `1` | 是否检查 BMC 连通性，开启后需要 `ipmitool` 和可用 BMC 网络。 |
-| `[host] scheduler_interval_time / os_installed_time` | `5` / `30` | 定时检查间隔和装机超时时间（分钟）。 |
+| `[host] scheduler_interval_time / os_installed_time` | `5` / `30` | 定时检查间隔（1 至 59 分钟）和装机总超时（至少 1 分钟）。 |
 | `[host] rpm_search_timeout` | `30` | 单次 `yum search` 超时时间（秒），启动会校验范围为 1 到 30；`install_rpm` 最多 10 个包、总长不超过 256 字符。 |
 | `[host] os_install_log_dir` | `/var/log/osinstall/` | 装机日志目录，配合装机日志接收服务配置。 |
+| `[host] enable_install_log_check` | `false` | 默认仅检查装机总超时。已配置外部日志接收服务且日志目录可读时，可设为 `true` 并重启服务，启用日志检查。 |
+| `[host] install_log_startup_timeout` | `300` | 重启装机后等待本轮首条日志的宽限时间（秒，至少 1）。宽限期内不检查日志。 |
+| `[host] install_log_stall_timeout` | `120` | 宽限期结束后，若本轮日志停止更新超过此时长（秒，至少 1），调度器判定装机超时。 |
 | `[uwsgi]` | 见模板 | RPM/systemd 启动时由启动脚本读取并生成 uWSGI 配置；本地 `python -m cobbled.manage` 不使用 uWSGI。 |
 
 > 从旧版本升级或轮转 AES key 时，直接改 key 会导致存量 `bmc_passwd` 无法解密。先停止服务并按 [crypto-key.md](./docs/crypto-key.md) 生成 `/root/aops-aes-key.new`，再执行 `python3 -m cobbled.tools.reencrypt_bmc_passwords --new-key-file /root/aops-aes-key.new` 迁移；旧 key 不是当前生效 key 时追加 `--old-key-file /root/aops-old-aes-key`。迁移成功后必须把新 key 写入 `[crypto] key`（或服务环境变量 `AOPS_AES_KEY`）再启动服务，否则服务会使用旧 key/无 key 并导致解密失败。若使用 `--skip-invalid`：非 dry-run 返回退出码 `3` 才表示已提交部分迁移，已迁移行已使用新 key，必须立即写入新 key 并启动服务，同时保留旧 key 处理被跳过的主机；`--dry-run` 返回退出码 `4` 只表示预演会发现被跳过的主机，未写入任何数据，不能据此认为已迁移。

@@ -27,11 +27,13 @@ from unittest.mock import MagicMock, Mock, call, patch
 
 from flask import Flask
 from sqlalchemy import create_engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
+from cobbled.conf import default_config
 from cobbled.conf.constant import InstallCons
 from cobbled.database.host import HostProxy
-from cobbled.database.table import Base, RawHost
+from cobbled.database.table import Base, InstallationCleanup, RawHost
 from cobbled.install_manager import view
 from cobbled.install_manager.lifecycle import InstallationConflict
 from cobbled.install_manager.workflow import (
@@ -232,7 +234,7 @@ class TestRpmLookup(unittest.TestCase):
 
 class TestHostScheduler(unittest.TestCase):
 
-    def test_checks_all_installing_hosts_across_batches(self):
+    def _installing_hosts(self, count):
         engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(engine)
         with engine.begin() as connection:
@@ -251,7 +253,7 @@ class TestHostScheduler(unittest.TestCase):
         self.addCleanup(session.close)
 
         update_time = datetime.now() - timedelta(minutes=10)
-        for index in range(11):
+        for index in range(count):
             session.add(RawHost(
                 host_id=str(index),
                 host_name=f"host-{index}",
@@ -269,6 +271,12 @@ class TestHostScheduler(unittest.TestCase):
 
         host_proxy = HostProxy.__new__(HostProxy)
         host_proxy.session = session
+        self.addCleanup(host_proxy.close)
+        return host_proxy
+
+    def test_checks_all_installing_hosts_across_batches(self):
+        host_proxy = self._installing_hosts(11)
+        session = host_proxy.session
         remote_server = Mock()
         remote_factory = Mock()
         remote_factory.get_remote_server.return_value = (remote_server, "token")
@@ -276,7 +284,7 @@ class TestHostScheduler(unittest.TestCase):
         with patch.object(view, "HostProxy", return_value=host_proxy), \
                 patch.object(view, "RemoteServer", return_value=remote_factory), \
                 patch.object(view, "HOST_SCHEDULER_BATCH_SIZE", 10, create=True), \
-                patch.object(view.os.path, "exists", return_value=False):
+                patch.dict(view.configuration.host, OS_INSTALLED_TIME=5):
             view.host_scheduler()
 
         installing_count = session.query(RawHost).filter(RawHost.status == 3).count()
@@ -286,19 +294,59 @@ class TestHostScheduler(unittest.TestCase):
         self.assertEqual(remote_server.remove_system.call_count, 11)
         self.assertEqual(remote_server.sync_dhcp.call_count, 11)
 
+    def test_default_check_waits_for_total_timeout_without_logs(self):
+        proxy = self._installing_hosts(1)
+        host = proxy.session.get(RawHost, "0")
+        with patch.object(view.configuration, "host", default_config.host.copy()), \
+                patch.object(view, "check_install_log_dir") as check:
+            view._check_installation_status(proxy)
+            self.assertEqual(host.status, 3)
+            self.assertEqual(proxy.session.query(InstallationCleanup).count(), 0)
+            host.installation_started_at -= timedelta(minutes=21)
+            proxy.session.commit()
+            view._check_installation_status(proxy)
+        check.assert_not_called()
+        self.assertEqual(host.status, 4)
+        self.assertEqual(proxy.session.query(InstallationCleanup).one().state, "pending")
+
+    def test_missing_directory_warns_once_across_batches_and_preserves_total_timeout(self):
+        proxy = self._installing_hosts(3)
+        hosts = proxy.session.query(RawHost).order_by(RawHost.host_id).all()
+        hosts[2].installation_started_at -= timedelta(minutes=21)
+        proxy.session.commit()
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(view.configuration.host, ENABLE_INSTALL_LOG_CHECK=True,
+                           OS_INSTALL_LOG_DIR=os.path.join(directory, "missing"), OS_INSTALLED_TIME=30), \
+                patch.object(view, "HOST_SCHEDULER_BATCH_SIZE", 1), \
+                patch.object(view, "check_install_log_dir", wraps=view.check_install_log_dir) as check, \
+                patch.object(view, "LOGGER") as logger:
+            view._check_installation_status(proxy)
+
+        check.assert_called_once()
+        self.assertEqual([host.status for host in hosts], [3, 3, 4])
+        self.assertEqual(logger.warning.call_count, 2)
+        self.assertIn("directory unavailable", logger.warning.call_args_list[0].args[0])
+        self.assertEqual(logger.warning.call_args_list[1].args[3], "total_timeout")
+
+
+_UNSET = object()
+
 
 class TestCheckInstallationStatus(unittest.TestCase):
 
     @staticmethod
     def _make_host(host_id="1", host_name="host-1", round_id="round-1",
-                   started_at=None, update_time=None):
-        now = datetime.now()
-        started_at = started_at if started_at is not None else now - timedelta(minutes=10)
-        update_time = update_time if update_time is not None else started_at
+                   started_at=_UNSET, update_time=_UNSET, installation_system="system-1"):
+        if started_at is _UNSET:
+            started_at = datetime.now() - timedelta(minutes=10)
+        if update_time is _UNSET:
+            update_time = started_at
         return SimpleNamespace(
             host_id=host_id,
             host_name=host_name,
             installation_round=round_id,
+            installation_system=installation_system,
             installation_started_at=started_at,
             update_time=update_time,
         )
@@ -342,120 +390,168 @@ class TestCheckInstallationStatus(unittest.TestCase):
         logger.error.assert_not_called()
         lifecycle.finish.assert_not_called()
 
+    def _scan(self, hosts, *, finish_results=None, **settings):
+        self.host_proxy = Mock()
+        self.host_proxy.query_hosts_by_status_batch.return_value = (True, hosts)
+        self.lifecycle = Mock()
+        self.lifecycle.finish.return_value = True
+        self.lifecycle.finish.side_effect = finish_results
+        self.logger = Mock()
+        options = dict(default_config.host, **settings)
+        with patch.object(view.configuration, "host", options), \
+                patch.object(view, "InstallationLifecycle", return_value=self.lifecycle), \
+                patch.object(view, "LOGGER", self.logger):
+            view._check_installation_status(self.host_proxy)
+
     def test_skips_host_installing_less_than_300_seconds(self):
-        started_at = datetime.now() - timedelta(seconds=120)
-        host = self._make_host(started_at=started_at)
-        host_proxy = Mock()
-        host_proxy.session = Mock()
-        host_proxy.query_hosts_by_status_batch.return_value = (True, [host])
-        lifecycle = Mock()
-
-        with tempfile.TemporaryDirectory() as log_dir, \
-                patch.object(view, "os_install_log_dir", log_dir), \
-                patch.object(view, "os_installed_time", 30), \
-                patch.object(view, "InstallationLifecycle", return_value=lifecycle):
-            view._check_installation_status(host_proxy)
-
-        lifecycle.finish.assert_not_called()
+        host = self._make_host(started_at=datetime.now() - timedelta(seconds=120))
+        with patch.object(view, "check_install_log_dir") as check, \
+                patch.object(view, "probe_install_log") as probe:
+            self._scan([host], ENABLE_INSTALL_LOG_CHECK=True)
+        check.assert_not_called()
+        probe.assert_not_called()
+        self.lifecycle.finish.assert_not_called()
 
     def test_keeps_installing_when_log_recently_updated_and_within_limit(self):
-        started_at = datetime.now() - timedelta(seconds=600)
-        host = self._make_host(started_at=started_at)
-        host_proxy = Mock()
-        host_proxy.session = Mock()
-        host_proxy.query_hosts_by_status_batch.return_value = (True, [host])
-        lifecycle = Mock()
-
-        with tempfile.TemporaryDirectory() as log_dir:
+        host = self._make_host()
+        with tempfile.TemporaryDirectory() as log_dir, \
+                patch.object(view, "probe_install_log", wraps=view.probe_install_log) as probe:
             self._write_log(log_dir, host.host_name, host.host_id, mtime_offset_seconds=30)
-            with patch.object(view, "os_install_log_dir", log_dir), \
-                    patch.object(view, "os_installed_time", 30), \
-                    patch.object(view, "InstallationLifecycle", return_value=lifecycle):
-                view._check_installation_status(host_proxy)
-
-        lifecycle.finish.assert_not_called()
+            self._scan([host], ENABLE_INSTALL_LOG_CHECK=True, OS_INSTALL_LOG_DIR=log_dir)
+        probe.assert_called_once_with(log_dir, host.host_name, host.host_id)
+        self.lifecycle.finish.assert_not_called()
 
     def test_marks_failed_when_log_mtime_exceeds_120_seconds(self):
-        started_at = datetime.now() - timedelta(seconds=600)
-        host = self._make_host(started_at=started_at)
-        host_proxy = Mock()
-        host_proxy.session = Mock()
-        host_proxy.query_hosts_by_status_batch.return_value = (True, [host])
-        lifecycle = Mock()
-
+        host = self._make_host()
         with tempfile.TemporaryDirectory() as log_dir:
             self._write_log(log_dir, host.host_name, host.host_id, mtime_offset_seconds=180)
-            with patch.object(view, "os_install_log_dir", log_dir), \
-                    patch.object(view, "os_installed_time", 30), \
-                    patch.object(view, "InstallationLifecycle", return_value=lifecycle):
-                view._check_installation_status(host_proxy)
+            self._scan([host], ENABLE_INSTALL_LOG_CHECK=True, OS_INSTALL_LOG_DIR=log_dir)
 
-        lifecycle.finish.assert_called_once_with(
-            "1", "round-1", succeeded=False, expected_started_at=started_at)
+        self.lifecycle.finish.assert_called_once_with(
+            "1", "round-1", succeeded=False, expected_started_at=host.installation_started_at)
+        self.logger.warning.assert_called_once()
+        self.assertEqual(self.logger.warning.call_args.args[3], "log_stall_timeout")
 
     def test_marks_failed_when_total_duration_exceeds_os_installed_time(self):
         started_at = datetime.now() - timedelta(minutes=31)
         host = self._make_host(started_at=started_at)
-        host_proxy = Mock()
-        host_proxy.session = Mock()
-        host_proxy.query_hosts_by_status_batch.return_value = (True, [host])
-        lifecycle = Mock()
-
-        with tempfile.TemporaryDirectory() as log_dir:
-            self._write_log(log_dir, host.host_name, host.host_id, mtime_offset_seconds=10)
-            with patch.object(view, "os_install_log_dir", log_dir), \
-                    patch.object(view, "os_installed_time", 30), \
-                    patch.object(view, "InstallationLifecycle", return_value=lifecycle):
-                view._check_installation_status(host_proxy)
-
-        lifecycle.finish.assert_called_once_with(
+        with patch.object(view, "check_install_log_dir") as check:
+            self._scan([host], ENABLE_INSTALL_LOG_CHECK=True)
+        check.assert_not_called()
+        self.lifecycle.finish.assert_called_once_with(
             "1", "round-1", succeeded=False, expected_started_at=started_at)
 
     def test_logs_error_and_skips_legacy_host_without_installation_round(self):
-        started_at = datetime.now() - timedelta(seconds=600)
-        legacy_host = self._make_host(
-            host_id="1", host_name="legacy-host", round_id=None, started_at=started_at)
-        normal_host = self._make_host(
-            host_id="2", host_name="normal-host", round_id="round-2", started_at=started_at)
-        host_proxy = Mock()
-        host_proxy.session = Mock()
-        host_proxy.query_hosts_by_status_batch.return_value = (True, [legacy_host, normal_host])
-        lifecycle = Mock()
-
-        with tempfile.TemporaryDirectory() as log_dir, \
-                patch.object(view, "os_install_log_dir", log_dir), \
-                patch.object(view, "os_installed_time", 30), \
-                patch.object(view, "InstallationLifecycle", return_value=lifecycle), \
-                patch.object(view, "LOGGER") as logger:
-            view._check_installation_status(host_proxy)
-
-        logger.error.assert_called_once_with(
+        legacy_host = self._make_host(round_id=None)
+        normal_host = self._make_host(host_id="2", round_id="round-2")
+        self._scan([legacy_host, normal_host], OS_INSTALLED_TIME=5)
+        self.logger.error.assert_called_once_with(
             "Legacy installation requires manual cleanup: %s", "1")
-        lifecycle.finish.assert_called_once_with(
-            "2", "round-2", succeeded=False, expected_started_at=started_at)
+        self.lifecycle.finish.assert_called_once_with(
+            "2", "round-2", succeeded=False, expected_started_at=normal_host.installation_started_at)
 
     def test_ignores_installation_conflict_and_continues(self):
-        started_at = datetime.now() - timedelta(seconds=600)
-        host_1 = self._make_host(
-            host_id="1", host_name="host-1", round_id="round-1", started_at=started_at)
-        host_2 = self._make_host(
-            host_id="2", host_name="host-2", round_id="round-2", started_at=started_at)
-        host_proxy = Mock()
-        host_proxy.session = Mock()
-        host_proxy.query_hosts_by_status_batch.return_value = (True, [host_1, host_2])
-        lifecycle = Mock()
-        lifecycle.finish.side_effect = [InstallationConflict("new round started"), None]
-
-        with tempfile.TemporaryDirectory() as log_dir, \
-                patch.object(view, "os_install_log_dir", log_dir), \
-                patch.object(view, "os_installed_time", 30), \
-                patch.object(view, "InstallationLifecycle", return_value=lifecycle):
-            view._check_installation_status(host_proxy)
-
-        self.assertEqual(lifecycle.finish.call_args_list, [
-            call("1", "round-1", succeeded=False, expected_started_at=started_at),
-            call("2", "round-2", succeeded=False, expected_started_at=started_at),
+        host_1 = self._make_host()
+        host_2 = self._make_host(host_id="2", round_id="round-2")
+        self._scan([host_1, host_2], OS_INSTALLED_TIME=5,
+                   finish_results=[InstallationConflict("new round started"), True])
+        self.assertEqual(self.lifecycle.finish.call_args_list, [
+            call("1", "round-1", succeeded=False, expected_started_at=host_1.installation_started_at),
+            call("2", "round-2", succeeded=False, expected_started_at=host_2.installation_started_at),
         ])
+        self.logger.warning.assert_called_once()
+
+    def test_dirty_rows_do_not_block_following_host(self):
+        missing_system = self._make_host(installation_system=None)
+        missing_time = self._make_host(host_id="2", started_at=None, update_time=None)
+        valid = self._make_host(host_id="3", round_id="round-3")
+        self._scan([missing_system, missing_time, valid], OS_INSTALLED_TIME=5)
+        self.assertEqual(self.logger.error.call_count, 2)
+        self.lifecycle.finish.assert_called_once_with(
+            "3", "round-3", succeeded=False, expected_started_at=valid.installation_started_at)
+
+    def test_database_failure_rolls_back_and_continues(self):
+        valid = self._make_host(host_id="2", round_id="round-2")
+        self._scan([self._make_host(), valid], OS_INSTALLED_TIME=5,
+                   finish_results=[SQLAlchemyError("write failed"), True])
+        self.host_proxy.session.rollback.assert_called_once()
+        self.logger.exception.assert_called_once()
+        self.lifecycle.finish.assert_called_with(
+            "2", "round-2", succeeded=False, expected_started_at=valid.installation_started_at)
+        self.logger.warning.assert_called_once()
+        self.assertEqual(self.logger.warning.call_args.args[1], "2")
+
+    def test_completed_host_skips_timeout_warning(self):
+        self._scan([self._make_host()], OS_INSTALLED_TIME=5, finish_results=[False])
+        self.logger.warning.assert_not_called()
+        self.logger.debug.assert_called_once_with(
+            "Skipped timeout transition for host %s (round %s): host already finished", "1", "round-1")
+
+    def test_preparation_uses_update_time_but_finishes_with_null_snapshot(self):
+        now = datetime.now()
+        preparing = self._make_host(started_at=None, update_time=now - timedelta(minutes=10))
+        abandoned = self._make_host(host_id="2", round_id="round-2", started_at=None,
+                                    update_time=now - timedelta(minutes=31))
+        with patch.object(view, "check_install_log_dir") as check:
+            self._scan([preparing, abandoned], ENABLE_INSTALL_LOG_CHECK=True)
+        check.assert_not_called()
+        self.lifecycle.finish.assert_called_once_with(
+            "2", "round-2", succeeded=False, expected_started_at=None)
+
+    def test_reinstall_ignores_stale_log_until_startup_deadline(self):
+        host = self._make_host()
+        now = host.installation_started_at + timedelta(minutes=10)
+        with tempfile.TemporaryDirectory() as log_dir, patch.object(view, "datetime") as clock:
+            clock.now.return_value = now
+            self._write_log(log_dir, host.host_name, host.host_id, mtime_offset_seconds=3600)
+            self._scan([host], ENABLE_INSTALL_LOG_CHECK=True, OS_INSTALL_LOG_DIR=log_dir,
+                       INSTALL_LOG_STARTUP_TIMEOUT=601)
+            self.lifecycle.finish.assert_not_called()
+            self._scan([host], ENABLE_INSTALL_LOG_CHECK=True, OS_INSTALL_LOG_DIR=log_dir,
+                       INSTALL_LOG_STARTUP_TIMEOUT=600)
+        self.assertEqual(clock.now.call_count, 2)
+        self.logger.warning.assert_called_once_with(
+            "Installation timed out for host %s (round %s): reason=%s elapsed=%.1fs idle=%s stale_log_ignored=%s",
+            "1", "round-1", "log_startup_timeout", 600.0, "n/a", True)
+
+    def test_file_probe_errors_are_local_to_one_host(self):
+        first = self._make_host()
+        second = self._make_host(host_id="2", round_id="round-2")
+        with tempfile.TemporaryDirectory() as log_dir:
+            Path(log_dir, "host-1-1.log").mkdir()
+            self._write_log(log_dir, second.host_name, second.host_id, mtime_offset_seconds=60)
+            self._scan([first, second], ENABLE_INSTALL_LOG_CHECK=True,
+                       OS_INSTALL_LOG_DIR=log_dir, INSTALL_LOG_STALL_TIMEOUT=30)
+        self.assertEqual(self.logger.warning.call_count, 2)
+        self.assertIn("Cannot probe", self.logger.warning.call_args_list[0].args[0])
+        self.assertEqual(self.logger.warning.call_args_list[1].args[3], "log_stall_timeout")
+        self.lifecycle.finish.assert_called_once_with(
+            "2", "round-2", succeeded=False, expected_started_at=second.installation_started_at)
+
+    def test_directory_disappearing_during_scan_warns_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log_dir = Path(directory) / "logs"
+            log_dir.mkdir()
+
+            def check_then_remove(path):
+                result = view_check(path)
+                log_dir.rmdir()
+                return result
+
+            view_check = view.check_install_log_dir
+            with patch.object(view, "check_install_log_dir", side_effect=check_then_remove), \
+                    patch.object(view, "probe_install_log", wraps=view.probe_install_log) as probe:
+                self._scan([self._make_host(), self._make_host(host_id="2")],
+                           ENABLE_INSTALL_LOG_CHECK=True, OS_INSTALL_LOG_DIR=str(log_dir))
+        probe.assert_called_once()
+        self.lifecycle.finish.assert_not_called()
+        self.logger.warning.assert_called_once()
+        self.assertIn("directory unavailable", self.logger.warning.call_args.args[0])
+
+    def test_invalid_runtime_settings_are_rejected(self):
+        for settings in ({"ENABLE_INSTALL_LOG_CHECK": "false"}, {"OS_INSTALLED_TIME": True}):
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                self._scan([self._make_host()], **settings)
 
 
 class TestGetInstallLogFile(unittest.TestCase):
