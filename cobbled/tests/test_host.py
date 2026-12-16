@@ -25,7 +25,7 @@ from cobbled.database.host import HostProxy
 from cobbled.database.proxy import MysqlProxy
 from cobbled.database.table import Base, InstallationCleanup, RawHost
 
-HOST_ID = "host-001"
+HOST_ID = "123E4567-E89B-12D3-A456-426614174000"
 HOST_NAME = "test-host"
 BMC_IP = "10.0.0.1"
 BMC_USER_NAME = "admin"
@@ -60,6 +60,25 @@ class TestHostProxyAddHost(unittest.TestCase):
             inserted = insert.call_args.args[1]
             self.assertEqual(inserted["bmc_passwd"], "encrypted")
             self.assertEqual(inserted["host_mac"], "aa:bb:cc:dd:ee:ff")
+            self.assertEqual(inserted["host_id"], HOST_ID.lower())
+
+    @patch("cobbled.database.host.AesUtil")
+    @patch("cobbled.database.host.MysqlProxy")
+    def test_add_host_rejects_invalid_host_id(self, mock_proxy, mock_aes):
+        """DB 层兜底拒绝非规范 host_id，避免下次启动被门禁拒绝。"""
+        proxy = HostProxy.__new__(HostProxy)
+        proxy.session = MagicMock()
+        params = {
+            "host_id": "not-a-uuid",
+            "host_name": HOST_NAME,
+            "bmc_ip": BMC_IP,
+            "bmc_user_name": BMC_USER_NAME,
+            "bmc_passwd": BMC_PASSWD,
+            "host_mac": "AA:BB:CC:DD:EE:FF",
+        }
+        with patch.object(proxy, "insert", return_value=True) as insert:
+            self.assertFalse(proxy.add_host(params))
+        insert.assert_not_called()
 
     @patch("cobbled.database.host.AesUtil")
     @patch("cobbled.database.host.MysqlProxy")
@@ -145,6 +164,12 @@ class TestHostProxyCRUD(unittest.TestCase):
         self.assertIsNotNone(first.host_id)
         self.assertEqual(second.host_id, self.host_id_of(2))
         self.assertEqual(self.proxy.session.query(RawHost).count(), 2)
+
+    def test_add_host_batch_rejects_invalid_host_id(self):
+        """批量写入同样拒绝非规范 host_id，不留下触发门禁的脏数据。"""
+        host = RawHost(**self.make_host_data(index=1, host_id="not-a-uuid"))
+        self.assertFalse(self.proxy.add_host_batch([host]))
+        self.assertEqual(self.proxy.session.query(RawHost).count(), 0)
 
     def test_query_hosts_returns_matching_hosts(self):
         """Test query_hosts maps rows into the host_infos payload."""
@@ -359,6 +384,49 @@ class TestHostProxyCRUD(unittest.TestCase):
         self.assertTrue(self.proxy.delete_host(
             [self.host_id_of(1), self.host_id_of(2)]))
         self.assertEqual(self.proxy.session.query(RawHost).count(), 0)
+
+    def test_delete_host_tolerates_absent_ids(self):
+        """确实已删除的 id 保持幂等，命中行仍正常删除。"""
+        self.proxy.insert(RawHost, self.make_host_data(index=1))
+        self.assertTrue(self.proxy.delete_host(
+            [self.host_id_of(1), self.host_id_of(2)]))
+        self.assertEqual(self.proxy.session.query(RawHost).count(), 0)
+
+    def test_delete_host_rejects_legacy_cased_ids(self):
+        """历史大写 host_id 按规范值查不到时必须失败，不能静默漏删。"""
+        canonical = self.host_id_of(1)
+        self.proxy.insert(RawHost, self.make_host_data(
+            index=1, host_id=canonical.upper()))
+        # 门禁用例可能已把全局标志置为 True，这里显式复位以免用例顺序影响结果。
+        with patch("cobbled.database.host._canonical_host_ids_verified", False):
+            self.assertFalse(self.proxy.delete_host([canonical]))
+        self.assertEqual(self.proxy.session.query(RawHost).count(), 1)
+
+    def test_ensure_canonical_host_ids_rejects_legacy_values(self):
+        """启动门禁必须拦截历史大写 host_id，避免上线后静默查不到。"""
+        from cobbled.database.host import ensure_canonical_host_ids
+        self.proxy.insert(RawHost, self.make_host_data(
+            index=1, host_id='123E4567-E89B-12D3-A456-426614174000'))
+        with self.assertRaisesRegex(RuntimeError, '003-normalize-host-ids'):
+            ensure_canonical_host_ids()
+
+    def test_ensure_canonical_host_ids_accepts_canonical_values(self):
+        """规范小写 host_id 应能通过启动门禁。"""
+        from cobbled.database.host import ensure_canonical_host_ids
+        self.proxy.insert(RawHost, self.make_host_data(index=1))
+        self.assertIsNone(ensure_canonical_host_ids())
+
+    def test_ensure_canonical_host_ids_checks_cleanup_table(self):
+        """启动门禁同时检查 installation_cleanup 的非规范 host_id。"""
+        from cobbled.database.host import ensure_canonical_host_ids
+        self.proxy.session.add(InstallationCleanup(
+            host_id=self.host_id_of(1).upper(),
+            round_id='round-1',
+            system_name='cobbler-system',
+            state='pending'))
+        self.proxy.session.commit()
+        with self.assertRaisesRegex(RuntimeError, 'installation_cleanup'):
+            ensure_canonical_host_ids()
 
     def test_update_host_info(self):
         self.proxy.insert(RawHost, self.make_host_data(index=1))

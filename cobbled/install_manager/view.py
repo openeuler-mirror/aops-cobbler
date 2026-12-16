@@ -28,7 +28,7 @@ from io import BytesIO
 from flask import request, send_file
 
 from cobbled.conf import configuration
-from cobbled.conf.constant import HostCons, InstallCons
+from cobbled.conf.constant import InstallCons
 from cobbled.database.host import HostProxy
 from cobbled.install_manager.power import IPMIPower
 from cobbled.install_manager.workflow import (
@@ -108,6 +108,16 @@ class AutoInstall(JsonObjectResource):
         if check_result:
             return check_result
 
+        # 与 CancelInstall 保持一致：请求里带的 host_id 同样先校验再归一化。
+        for host in host_list:
+            host_id = host.get("host_id")
+            if host_id in (None, ""):
+                continue
+            check_result = HostChecker.check_host_id(host_id)
+            if check_result:
+                return check_result
+            host["host_id"] = HostChecker.normalize_host_id(host_id)
+
         workflow = InstallationWorkflow(
             InstallationSettings(
                 ks_dir=ks_dir,
@@ -148,6 +158,10 @@ class CancelInstall(JsonObjectResource):
         )
         if check_result:
             return check_result
+
+        for host in host_list:
+            if host.get("host_id"):
+                host["host_id"] = HostChecker.normalize_host_id(host["host_id"])
 
         workflow = CancelInstallationWorkflow(
             connect_cobbler=lambda: RemoteServer(timeout=30).get_remote_server(),

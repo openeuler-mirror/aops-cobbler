@@ -157,6 +157,23 @@ class TestAddHost(unittest.TestCase):
             mock_proxy.query_host_by_mac.assert_called_once_with(payload["host_mac"])
             mock_proxy.add_host.assert_called_once_with(payload)
 
+    def test_post_normalizes_uppercase_host_id(self):
+        """写入前把大写 host_id 归一化，避免随后启动门禁拒绝服务。"""
+        canonical = "123e4567-e89b-12d3-a456-426614174000"
+        payload = self._valid_host_payload(host_id=canonical.upper())
+        mock_proxy = MagicMock()
+        mock_proxy.__enter__.return_value = mock_proxy
+        mock_proxy.query_host_by_bmc_ip.return_value = (True, [])
+        mock_proxy.query_host_by_mac.return_value = (True, [])
+        mock_proxy.add_host.return_value = True
+
+        with self.app.test_request_context(json=payload), \
+                patch.object(view, "check_host_params", return_value=None), \
+                patch.object(view, "HostProxy", return_value=mock_proxy):
+            response = AddHost().post()
+        self.assertEqual(response.status_code, 200)
+        mock_proxy.add_host.assert_called_once_with(dict(payload, host_id=canonical))
+
     def test_post_via_client_success(self):
         """测试通过客户端调用 /cobbler/addHost 成功."""
         payload = self._valid_host_payload()

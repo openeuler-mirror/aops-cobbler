@@ -225,6 +225,21 @@ class TestUpdateHost(unittest.TestCase):
     # 3. BMC IP / MAC 与其他主机重复校验
     # =========================================================================
 
+    def test_post_normalizes_uppercase_host_id(self):
+        """更新时按规范小写 host_id 查库并写回。"""
+        canonical = "123e4567-e89b-12d3-a456-426614174000"
+        payload = self._valid_host_payload(host_id=canonical.upper())
+        mock_proxy = self._setup_mock_proxy()
+
+        with self.app.test_request_context(json=payload), \
+                patch.object(view, "check_host_params", return_value=None), \
+                patch.object(view, "HostProxy", return_value=mock_proxy):
+            response = UpdateHost().post()
+        self.assertEqual(response.status_code, 200)
+        mock_proxy.query_host_by_host_id.assert_called_once_with(canonical)
+        mock_proxy.update_host_info.assert_called_once()
+        self.assertEqual(mock_proxy.update_host_info.call_args.args[0]["host_id"], canonical)
+
     def test_post_bmc_ip_duplicated_rejected(self):
         """测试 BMC IP 与其他主机重复时被拦截分支."""
         payload = self._valid_host_payload()

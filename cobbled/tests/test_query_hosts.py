@@ -490,6 +490,37 @@ class TestQueryHosts(unittest.TestCase):
                         self.assertEqual(response.json["msg"], HostCons.CHECK_QUERY_FILTER_STR_TIPS)
                         mock_proxy_cls.assert_not_called()
 
+    def test_post_invalid_host_id_filter_returns_empty_result(self):
+        """非法/纯空白 host_id 过滤值保留原样查询，返回 200 + 空结果而非 400。"""
+        for host_id in ("not-a-uuid", "   ", "123e4567e89b12d3a456426614174000"):
+            with self.subTest(host_id=host_id):
+                payload = self._valid_query_payload(host_id=host_id)
+                mock_proxy = MagicMock()
+                mock_proxy.__enter__.return_value = mock_proxy
+                mock_proxy.query_hosts.return_value = (
+                    True, {"host_infos": [], "total_count": 0, "total_page": 0})
+                with patch.object(view, "HostProxy", return_value=mock_proxy):
+                    response = self.client.post(RouteCons.QUERY_HOSTS, json=payload)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json["code"], 200)
+                mock_proxy.query_hosts.assert_called_once_with(payload)
+
+    def test_post_normalizes_valid_host_id_filter(self):
+        """合法的大写/带首尾空格 host_id 过滤值在写回查询参数前归一化为小写。"""
+        canonical = "123e4567-e89b-12d3-a456-426614174000"
+        for raw_value in (canonical.upper(), "  " + canonical + "  "):
+            with self.subTest(host_id=raw_value):
+                payload = self._valid_query_payload(host_id=raw_value)
+                mock_proxy = MagicMock()
+                mock_proxy.__enter__.return_value = mock_proxy
+                mock_proxy.query_hosts.return_value = (
+                    True, {"host_infos": [], "total_count": 0, "total_page": 0})
+                with patch.object(view, "HostProxy", return_value=mock_proxy):
+                    response = self.client.post(RouteCons.QUERY_HOSTS, json=payload)
+                self.assertEqual(response.status_code, 200)
+                mock_proxy.query_hosts.assert_called_once_with(
+                    dict(payload, host_id=canonical))
+
     def test_post_validates_keyword_type_and_length(self):
         """keyword 非字符串或去空白后超过 128 返回 400；128 及带首尾空白的 128 放行."""
         for valid_keyword in ("a" * 128, "  " + "a" * 128 + "  "):

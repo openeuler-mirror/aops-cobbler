@@ -24,7 +24,6 @@ from flask import Flask
 from flask.blueprints import Blueprint
 from flask_restful import Api
 from cobbled.conf import configuration
-from cobbled.url import URLS
 from cobbled.log.log import LOGGER
 from cobbled.util.aes_util import ensure_production_aes_key
 
@@ -34,6 +33,10 @@ try:
     monkey.patch_all(ssl=False)
 except:
     pass
+
+# URLS 会拉入所有视图及数据库模块；放在 monkey patch 之后，确保 gevent 能接管驱动 I/O。
+from cobbled.url import URLS  # noqa: E402
+from cobbled.database.host import NonCanonicalHostIdError, ensure_canonical_host_ids  # noqa: E402
 
 
 def init_application(name: str, settings, register_urls: list = None, config: dict = None):
@@ -72,13 +75,44 @@ def _register_blue_point(urls):
 
 
 app = init_application(name="cobbled", settings=configuration, register_urls=URLS)
-try:
-    import uwsgi  # pylint: disable=import-error,unused-import
-except ImportError:
-    pass
-else:
-    # uWSGI imports this module directly; enforce the key gate before serving.
-    ensure_production_aes_key()
+_gates_checked = False
+_gate_error = None
+
+
+def enforce_startup_gates():
+    """所有服务入口共用的一次性门禁；不在模块导入期连接数据库。"""
+    global _gates_checked, _gate_error
+    if _gates_checked:
+        if _gate_error is not None:
+            raise _gate_error
+        return
+    try:
+        ensure_production_aes_key()
+    except RuntimeError as error:
+        _gate_error = error
+        _gates_checked = True
+        raise
+    try:
+        ensure_canonical_host_ids()
+    except NonCanonicalHostIdError as error:
+        # 数据问题是确定性的，缓存避免后续每个请求重复扫描两张表；
+        # DB 瞬时故障不缓存，下一次请求可以重试。
+        _gate_error = error
+        _gates_checked = True
+        raise
+    _gates_checked = True
+
+
+@app.before_request
+def _run_startup_gates_once():
+    # uWSGI / gunicorn 等直接导入 app 的入口，在首次请求前完成 DB 门禁。
+    try:
+        enforce_startup_gates()
+    except Exception as error:
+        LOGGER.error("Startup prerequisites failed: %s", error, exc_info=True)
+        return {"code": 503, "msg": "Service prerequisites are not satisfied."}, 503
+
+
 max_content_length = configuration.iso.get("MAX_CONTENT_LENGTH")
 if not isinstance(max_content_length, int) or max_content_length <= 0:
     raise ValueError("iso.max_content_length must be a positive integer")
@@ -88,10 +122,12 @@ scheduler = APScheduler()
 # 将调度器对象与Flask应用程序实例(app)相关联
 scheduler.init_app(app)
 app.apscheduler = scheduler
+# AES 门禁不依赖数据库，在进程启动阶段先于后台任务执行；DB 门禁保持惰性。
+ensure_production_aes_key()
 scheduler.start()
 
 if __name__ == "__main__":
-    ensure_production_aes_key()
+    enforce_startup_gates()
     server = pywsgi.WSGIServer((configuration.cobbler_client.get('IP'), configuration.cobbler_client.get('PORT')),
                                app, log=app.logger)
     LOGGER.info("aops-cobbler server Successfully started")

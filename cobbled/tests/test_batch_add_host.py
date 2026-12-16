@@ -153,6 +153,56 @@ class TestBatchAddHost(unittest.TestCase):
         self.assertEqual(results[1]["result"], "failed")
         self.assertEqual(results[1]["reason"], HostCons.ADD_HOST_FAILED_TIPS)
 
+    def test_empty_host_id_is_not_written_as_empty_string(self):
+        """空串 host_id 按缺省处理，避免写入 '' 后启动门禁拒绝服务。"""
+        host = self._host("empty-id", "192.0.2.1", "00:00:00:00:00:01")
+        host["host_id"] = ""
+        proxy = MagicMock()
+        proxy.query_existing_identities.return_value = (True, [])
+        proxy.add_host_batch.return_value = True
+
+        response = self._post([host], proxy, encrypt=True)
+
+        self.assertEqual(response.status_code, 200)
+        inserted = proxy.add_host_batch.call_args.args[0]
+        self.assertNotEqual(inserted[0].host_id, "")
+
+    def test_normalized_host_id_duplicates_are_reported_per_host(self):
+        """大小写不同的同一 host_id 归一化后只标记冲突行，不让整批回滚。"""
+        canonical = "123e4567-e89b-12d3-a456-426614174000"
+        first = self._host("first", "192.0.2.1", "00:00:00:00:00:01")
+        first["host_id"] = canonical
+        second = self._host("second", "192.0.2.2", "00:00:00:00:00:02")
+        second["host_id"] = canonical.upper()
+        proxy = MagicMock()
+        proxy.query_existing_identities.return_value = (True, [])
+        proxy.add_host_batch.return_value = True
+
+        response = self._post([first, second], proxy, encrypt=True)
+
+        self.assertEqual(response.status_code, 200)
+        results = {item["host_name"]: item for item in response.json["data"]["result"]}
+        self.assertEqual(results["first"]["result"], "succeed")
+        self.assertEqual(results["second"]["result"], "failed")
+        self.assertEqual(results["second"]["reason"], HostCons.HOST_ID_DUPLICATED_TIPS)
+        inserted = proxy.add_host_batch.call_args.args[0]
+        self.assertEqual([row.host_id for row in inserted], [canonical])
+
+    def test_normalizes_uppercase_host_id_before_insert(self):
+        """批量入库前把大写 host_id 归一化，避免把非规范值写进表。"""
+        canonical = "123e4567-e89b-12d3-a456-426614174000"
+        host = self._host("upper", "192.0.2.1", "00:00:00:00:00:01")
+        host["host_id"] = canonical.upper()
+        proxy = MagicMock()
+        proxy.query_existing_identities.return_value = (True, [])
+        proxy.add_host_batch.return_value = True
+
+        response = self._post([host], proxy, encrypt=True)
+
+        self.assertEqual(response.status_code, 200)
+        inserted = proxy.add_host_batch.call_args.args[0]
+        self.assertEqual(inserted[0].host_id, canonical)
+
     def test_database_lookup_executes_one_query_and_normalizes_mac(self):
         engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(engine)
@@ -282,6 +332,7 @@ class TestBatchAddHost(unittest.TestCase):
 
     def _post(self, hosts, proxy, encrypt=False, check_side_effect=None):
         proxy.__enter__.return_value = proxy
+        proxy.query_existing_host_ids.return_value = (True, set())
         with self.app.test_request_context(json={"host_list": hosts}), ExitStack() as stack:
             stack.enter_context(patch.object(view, "HostProxy", return_value=proxy))
             stack.enter_context(patch.object(
