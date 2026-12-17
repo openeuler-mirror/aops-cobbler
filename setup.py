@@ -24,6 +24,8 @@ setup(
     name='aops-cobbler',
     version='1.0.0',
     packages=find_packages(),
+    package_data={'cobbled': ['webui/*.html', 'webui/css/*.css', 'webui/js/*.js', 'webui/js/views/*.js']},
+    include_package_data=False,
     install_requires=[
         'Flask',
         'Flask-RESTful',

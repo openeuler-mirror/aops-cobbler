@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>aops-cobbler 装机管理台</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/webui/css/tokens.css">
+    <link rel="stylesheet" href="/webui/css/layout.css">
+    <link rel="stylesheet" href="/webui/css/components.css">
+    <script type="module" src="/webui/js/main.js"></script>
+</head>
+<body>
+    <svg width="0" height="0" aria-hidden="true" style="position: absolute">
+        <symbol id="rack" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <rect x="2" y="3" width="20" height="7" rx="1.5"/>
+            <rect x="2" y="14" width="20" height="7" rx="1.5"/>
+            <path d="M5 6.5h2m4 0h8M5 17.5h2m4 0h8"/>
+        </symbol>
+        <symbol id="close" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.5">
+            <path d="M3 3l10 10M13 3L3 13"/>
+        </symbol>
+    </svg>
+
+    <div class="app-shell">
+        <header class="mobile-topbar" id="mobileTopbar">
+            <button type="button" class="icon-btn" id="mobileMenuBtn" aria-label="展开导航"
+                    aria-controls="sidebar" aria-expanded="false">
+                <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+                    <path d="M2 5h16M2 10h16M2 15h16" stroke="currentColor" stroke-width="1.6"/>
+                </svg>
+            </button>
+            <a class="brand" href="#health">
+                <svg width="22" height="22" aria-hidden="true"><use href="#rack"/></svg>
+                aops-cobbler
+            </a>
+            <a class="health-shortcut" href="#health">
+                <span class="status-dot" id="topHealthDot" aria-hidden="true"></span>
+                <span id="topHealthText">正在自检</span>
+            </a>
+        </header>
+
+        <aside class="sidebar" id="sidebar" aria-label="侧边导航">
+            <div class="sidebar-brand">
+                <a class="brand" href="#health">
+                    <svg width="22" height="22" aria-hidden="true"><use href="#rack"/></svg>
+                    aops-cobbler
+                </a>
+                <button type="button" class="icon-btn sidebar-close-btn" id="sidebarCloseBtn" aria-label="关闭导航">
+                    <svg width="16" height="16" aria-hidden="true"><use href="#close"/></svg>
+                </button>
+            </div>
+            <nav class="sidebar-nav" aria-label="功能模块">
+                <a class="side-link" href="#health" data-view="health">系统自检</a>
+            </nav>
+            <footer class="sidebar-footer">
+                <a class="sidebar-health" id="sideHealthBtn" href="#health">
+                    <span class="sidebar-health-row">
+                        <span class="status-dot" id="sideHealthDot" aria-hidden="true"></span>
+                        <span id="sideHealthText" aria-live="polite">正在自检</span>
+                    </span>
+                    <span class="sidebar-health-meta mono" id="endpointHost"></span>
+                </a>
+            </footer>
+        </aside>
+        <div class="mobile-scrim" id="mobileScrim" hidden></div>
+
+        <div class="workspace-frame">
+            <main class="main-pane" id="mainPane" tabindex="-1"></main>
+        </div>
+    </div>
+
+    <div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
+    <dialog class="drawer" id="drawer" aria-labelledby="drawerTitle">
+        <header class="drawer-header">
+            <h2 id="drawerTitle"></h2>
+            <button type="button" class="icon-btn" id="drawerCloseBtn" aria-label="关闭面板" autofocus>
+                <svg width="16" height="16" aria-hidden="true"><use href="#close"/></svg>
+            </button>
+        </header>
+        <div class="drawer-body" id="drawerBody"></div>
+    </dialog>
+
+    <div class="modal-backdrop" id="confirmBackdrop" hidden></div>
+    <dialog class="confirm-dialog" id="confirmDialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+        <form method="dialog" class="form-stack">
+            <h2 id="confirmTitle"></h2>
+            <p id="confirmMessage"></p>
+            <div class="form-actions">
+                <button class="btn" value="cancel" autofocus>取消</button>
+                <button class="btn btn-primary" id="confirmSubmit" value="confirm">确认</button>
+            </div>
+        </form>
+    </dialog>
+    <div class="toast-stack" id="toastStack" aria-live="polite" aria-atomic="false"></div>
+</body>
+</html>
