@@ -25,13 +25,14 @@
 > [!IMPORTANT]
 > 本服务的响应结构随接口类型而不同，调用方不可假设所有接口都返回 `{"code", "msg", "data"}`。
 
-1. **标准 JSON 包裹格式**（绝大多数写接口、`queryHosts`、`autoInstall`、`cancelInstall`、`notify`）：
-   - HTTP 状态码与响应体中的 `code` 字段保持一致（`200` / `400` / `500`）。
+1. **标准 JSON 包裹格式**（绝大多数写接口、`queryHosts`、`autoInstall`、`cancelInstall`、`notify`、`health`）：
+   - HTTP 状态码与响应体中的 `code` 字段保持一致（`200` / `400` / `500` / `503`）。
    - 成功/失败结构：`{"code": <int>, "msg": "<str>"}`，部分接口附带 `"data"` 字段：`{"code": <int>, "msg": "<str>", "data": ...}`。
-2. **裸 JSON 数组**（HTTP `200`，无 `code`/`msg` 外层包裹）：
-   - `GET /cobbler/queryISO`
-   - `POST /cobbler/queryKickstart`
-   - `POST /cobbler/queryScript`
+   - **注意**：若服务启动前置门禁（AES 密钥或 `host_id` 规范化检查）未通过，任意 API 请求都会被拦截并返回 HTTP `503`：`{"code": 503, "msg": "Service prerequisites are not satisfied."}`。
+2. **裸 JSON 数组（失败返回标准 JSON）**：
+   - `GET /cobbler/queryISO`：成功返回 HTTP `200` 裸数组；连接或查询 Cobbler 失败时返回 HTTP `500` 标准 JSON。
+   - `POST /cobbler/queryKickstart`：成功返回 HTTP `200` 裸数组；请求体或 `ks_name` 类型非法时返回 HTTP `400` 标准 JSON。
+   - `POST /cobbler/queryScript`：成功返回 HTTP `200` 裸数组；请求体或 `script_name` 类型非法时返回 HTTP `400` 标准 JSON。
 3. **二进制文件流**：
    - `GET /cobbler/getHostTemplateFile`：返回 CSV 附件流（`template.csv`）。
    - `POST /cobbler/downloadLogFile`：成功时返回 `.zip` 附件流；参数校验失败或文件不存在时返回 HTTP `400` 标准 JSON。
@@ -60,7 +61,7 @@
 
 | 字段 | 校验规则 | 补充说明 |
 | --- | --- | --- |
-| `host_id` / `installation_round` | 合法 UUID 字符串（`8-4-4-4-12` 十六进制格式） | `/cobbler/notify` 与 `/cobbler/cancelInstall` 的 `installation_round` 严格要求标准小写带连字符格式（`str(UUID(v)) == v`）。 |
+| `host_id` / `installation_round` | 合法 UUID 字符串（`8-4-4-4-12` 十六进制格式） | 写入与操作接口（`addHost`、`batchAddHost`、`updateHost`、`deleteHost`、`autoInstall`、`cancelInstall`）会对 `host_id` 去除首尾空白并归一化为小写规范 UUID；`queryHosts` 仅对合法 UUID 归一化。`/cobbler/notify` 与 `/cobbler/cancelInstall` 的 `installation_round` 严格要求标准小写带连字符格式（`str(UUID(v)) == v`）。 |
 | `host_name` | 1–63 个字符；按 `.` 分段后每段仅含 `[A-Za-z0-9-]`，且每段首尾不得为 `-` | 与数据库 `raw_host.host_name` 列宽一致。 |
 | `host_mac` | 48 位 MAC 地址，冒号 `:` 或连字符 `-` 分隔 | 入库与查重时统一转为小写。 |
 | `bmc_ip` / `host_ip` / `gateway` | 点分十进制 IPv4 地址（不含 CIDR 掩码） | — |
@@ -77,14 +78,14 @@
 | 分类 | 方法 | 路径 | 请求类型 | 响应类型 | 用途 |
 | --- | --- | --- | --- | --- | --- |
 | 镜像管理 | `POST` | `/cobbler/uploadISO` | `multipart/form-data` | 标准 JSON | 上传并异步导入 ISO 镜像 |
-| 镜像管理 | `GET` | `/cobbler/queryISO` | 无 | 裸 JSON 数组 | 查询已导入的 ISO 镜像列表 |
+| 镜像管理 | `GET` | `/cobbler/queryISO` | 无 | 裸 JSON 数组 / JSON | 查询已导入的 ISO 镜像列表 |
 | 镜像管理 | `POST` | `/cobbler/deleteISO` | `application/json` | 标准 JSON | 删除 Cobbler 中的镜像及本地文件 |
 | Kickstart 管理 | `POST` | `/cobbler/addKickstart` | `application/json` | 标准 JSON | 新增 Kickstart 模板 |
-| Kickstart 管理 | `POST` | `/cobbler/queryKickstart` | `application/json` | 裸 JSON 数组 | 查询 Kickstart 模板列表 |
+| Kickstart 管理 | `POST` | `/cobbler/queryKickstart` | `application/json` | 裸 JSON 数组 / JSON | 查询 Kickstart 模板列表 |
 | Kickstart 管理 | `POST` | `/cobbler/updateKickstart` | `application/json` | 标准 JSON | 更新 Kickstart 模板 |
 | Kickstart 管理 | `POST` | `/cobbler/deleteKickstart` | `application/json` | 标准 JSON | 删除 Kickstart 模板 |
 | 脚本管理 | `POST` | `/cobbler/uploadScript` | `multipart/form-data` | 标准 JSON | 上传安装后自定义 Shell 脚本 |
-| 脚本管理 | `POST` | `/cobbler/queryScript` | `application/json` | 裸 JSON 数组 | 查询自定义脚本列表 |
+| 脚本管理 | `POST` | `/cobbler/queryScript` | `application/json` | 裸 JSON 数组 / JSON | 查询自定义脚本列表 |
 | 脚本管理 | `POST` | `/cobbler/deleteScript` | `application/json` | 标准 JSON | 删除自定义脚本 |
 | 主机管理 | `POST` | `/cobbler/addHost` | `application/json` | 标准 JSON | 添加单台裸机 |
 | 主机管理 | `POST` | `/cobbler/batchAddHost` | `application/json` | 标准 JSON（含明细） | 批量添加裸机 |
@@ -116,7 +117,7 @@
 - **响应**：
   - `200`：`{"code": 200, "msg": "The iso background import in progress, please refresh the query list later."}`
   - `400`：参数缺失/校验失败，或 Cobbler 中已存在 `<iso_name>-<arch>` distro。
-  - `500`：挂载失败（`Failed to mount the iso file.`）或远端 Cobbler 异常。
+  - `500`：挂载失败（`Failed to mount the iso file.`）、Cobbler `background_import` 显式返回 `False`（`Failed to import the iso file into Cobbler.`，返回 `None` 视为成功）或远端 Cobbler 异常；导入失败时会尝试卸载挂载点以便重试。
 
 ```bash
 curl --fail-with-body \
@@ -131,12 +132,16 @@ curl --fail-with-body \
 从远端 Cobbler 查询已导入的 distro 列表，按创建时间（`ctime`）降序返回。
 
 - **请求参数**：无。
-- **响应**：HTTP `200`，直接返回 **JSON 数组**：
-  - `iso_name`（string）：补全 `.iso` 后缀的名称（如 `"openEuler-24.03-LTS.iso"`）。
-  - `arch`（string）：架构（如 `"x86_64"`）。
-  - `iso_size`（int）：本地镜像文件大小（字节）；本地文件不存在时为 `0`。
-  - `iso_sha256_value`（string）：上传时计算的 SHA-256 摘要；校验文件不存在时为 `""`。
-- **注意**：当连接或查询 Cobbler 失败时，接口会记录错误日志并返回空数组 `[]`。
+- **响应**：
+  - `200`：直接返回 **JSON 数组**：
+    - `iso_name`（string）：补全 `.iso` 后缀的名称（如 `"openEuler-24.03-LTS.iso"`）。
+    - `arch`（string）：架构（如 `"x86_64"`）。
+    - `iso_size`（int）：本地镜像文件大小（字节）；本地文件不存在时为 `0`。
+    - `iso_sha256_value`（string）：上传时计算的 SHA-256 摘要；校验文件不存在时为 `""`。
+  - `500`：连接或查询 Cobbler 失败时返回标准 JSON：`{"code": 500, "msg": "Failed to query the iso files from Cobbler."}`。
+- **说明**：
+  - `ctime` 缺失或为 `null` 的条目排在有 `ctime` 的条目之后；单条记录在读取本地元数据失败时会记录告警日志并跳过，不会导致整个列表返回 `500`。
+  - 本地大小与 SHA-256 优先读取 `<iso_name>-<arch>.iso`/`.txt`，不存在时回退读取旧版 `<iso_name>.iso`/`.txt`。
 
 ```bash
 curl -s http://127.0.0.1:8888/cobbler/queryISO
@@ -163,7 +168,8 @@ curl -s http://127.0.0.1:8888/cobbler/queryISO
 - **响应**：
   - `200`：`{"code": 200, "msg": "The iso delete successfully."}`
   - `400`：参数非法，或 Cobbler、挂载点及本地目录中均不存在该镜像（`The iso file not exists in remote cobbler server.`）。
-  - `500`：卸载、删除或同步过程中出现异常。
+  - `500`：卸载、删除或同步过程中出现异常（远端删除/同步返回 `False` 或失败时返回 `Failed to delete the iso file from Cobbler.`，并保留本地文件以便重试）。
+- **说明**：`remove_profile` / `remove_distro` 遇到对象不存在的 Cobbler `Fault` 或返回 `False` 且复查确认已不存在时按幂等成功处理；即使远端 distro 已不存在，仍会执行 `sync`（独立 300s 超时）以收敛配置，仅在 `sync` 成功后才清理本地文件。
 
 ```bash
 curl -s -X POST -H "Content-Type: application/json" \
@@ -199,10 +205,12 @@ curl -s -X POST -H "Content-Type: application/json" \
 
 - **请求体**（JSON）：
   - `ks_name`（string，可选）：按子串模糊过滤文件名；省略、为 `null` 或 `""` 时返回全部模板。至少需传入 `{}`。
-- **响应**：HTTP `200`，直接返回 **JSON 数组**：
-  - `ks_name`（string）：含 `.ks` 后缀的文件名。
-  - `ks_content`（string）：模板文件原始内容。
-  - `ks_address`（string）：拼接自 `[cobbler_client] ip`，格式为 `http://<ip>/ks/<ks_name>`。
+- **响应**：
+  - `200`：直接返回 **JSON 数组**：
+    - `ks_name`（string）：含 `.ks` 后缀的文件名。
+    - `ks_content`（string）：模板文件原始内容。
+    - `ks_address`（string）：拼接自 `[cobbler_client] ip`，格式为 `http://<ip>/ks/<ks_name>`。
+  - `400`：`ks_name` 非空且不是字符串（`{"code": 400, "msg": "The ks name can not be none and must be [A-Za-z0-9_-] and length less than 128."}`），或请求体不是 JSON 对象。
 
 ```bash
 curl -s -X POST -H "Content-Type: application/json" \
@@ -267,13 +275,15 @@ curl --fail-with-body \
 
 #### 9. 查询脚本列表：`POST /cobbler/queryScript`
 
-按文件修改时间降序返回 `[script] script_dir` 中的脚本文件列表。
+按文件修改时间降序返回 `[script] script_dir` 中的 `.sh` 脚本文件列表（忽略非 `.sh` 文件及子目录）。
 
 - **请求体**（JSON）：
   - `script_name`（string，可选）：按子串过滤文件名；省略、为 `null` 或 `""` 时返回全部。至少需传入 `{}`。
-- **响应**：HTTP `200`，直接返回 **JSON 数组**：
-  - `script_name`（string）：含 `.sh` 后缀的文件名。
-  - `script_content`（string）：脚本文件内容。
+- **响应**：
+  - `200`：直接返回 **JSON 数组**：
+    - `script_name`（string）：含 `.sh` 后缀的文件名。
+    - `script_content`（string）：脚本文件内容。
+  - `400`：`script_name` 非空且不是字符串（`{"code": 400, "msg": "The script name can not be none and must be [A-Za-z0-9_-] and length less than 128."}`），或请求体不是 JSON 对象。
 
 #### 10. 删除脚本：`POST /cobbler/deleteScript`
 
@@ -298,7 +308,7 @@ curl --fail-with-body \
   - `bmc_ip`（string，必填）：BMC IPv4 地址。
   - `bmc_user_name`（string，必填）：BMC 用户名。
   - `bmc_passwd`（string，必填）：BMC 密码（入库时加密）。
-  - `host_id`（string，可选）：UUID；省略、`null` 或 `""` 时由服务端自动生成。
+  - `host_id`（string，可选）：UUID；省略、`null` 或 `""` 时由服务端自动生成；传入时去除首尾空白并归一化为小写规范 UUID。
   - `host_ip`（string，可选）：业务/装机 IPv4；省略、`null` 或 `""` 时置空。
   - `status`（int，可选）：`0`–`4` 整数（省略或 `null` 时数据库默认 `0`；传入 `""` 或布尔值会校验失败）。
   - 其余未列出的字段会被静默忽略（不会写入数据库）。
@@ -321,7 +331,7 @@ curl -s -X POST -H "Content-Type: application/json" \
 
 #### 12. 批量添加主机：`POST /cobbler/batchAddHost`
 
-一次提交最多 100 台主机；逐条执行字段校验、BMC 连通性检查以及批内和库内的 `host_mac`/`bmc_ip` 查重，仅将校验通过的主机批量写入数据库。
+一次提交最多 100 台主机；逐条执行字段校验、BMC 连通性检查以及批内和库内的 `host_id`（归一化为小写 UUID 后）、`host_mac`、`bmc_ip` 查重，仅将校验通过的主机批量写入数据库。
 
 - **请求体**（JSON）：
   - `host_list`（array\<object\>，必填）：长度 1–100，每个元素字段规范同 `/cobbler/addHost`。
@@ -355,9 +365,9 @@ curl -s -X POST -H "Content-Type: application/json" \
       }
     }
     ```
-  - `400`：`host_list` 本身格式/长度非法，或预查询/批量入库数据库操作失败（返回 `data.result` 明细）。
+  - `400`：`host_list` 本身格式/长度非法，或 `host_id`/`host_mac`/`bmc_ip` 预查询或批量入库数据库操作失败（返回 `data.result` 明细）。
 - **注意**：
-  - `data.result` 中**失败项排在前面**（保留原始顺序），**校验成功项排在后面**。
+  - `data.result` 中**失败项排在前面**（保留原始顺序），**校验成功项排在后面**；批内或库内 `host_id` 重复项的 `reason` 为 `"The host_id is duplicated."`。
   - 返回明细中成功项的 `bmc_passwd` 会回显请求原文，数据库内存储加密后的密文。
 
 #### 13. 更新主机信息：`POST /cobbler/updateHost`
@@ -365,7 +375,7 @@ curl -s -X POST -H "Content-Type: application/json" \
 按 `host_id` 更新主机全量可编辑字段（该接口对必填字段要求完整传入）。
 
 - **请求体**（JSON）：
-  - `host_id`（string，必填）：目标主机 UUID。
+  - `host_id`（string，必填）：目标主机 UUID（校验前会去除首尾空白并归一化为小写规范 UUID）。
   - `status`（int，必填）：目标状态，必须为 `0`–`4` 的整数。
   - `host_name`、`host_mac`、`bmc_ip`、`bmc_user_name`、`bmc_passwd`（string，均必填）。
   - `host_ip`（string，可选）。
@@ -382,7 +392,7 @@ curl -s -X POST -H "Content-Type: application/json" \
 按 `host_id` 列表批量删除主机及关联的清理任务记录。
 
 - **请求体**（JSON）：
-  - `host_list`（array\<string\>，必填）：1–100 个主机 UUID 字符串。
+  - `host_list`（array\<string\>，必填）：1–100 个主机 UUID 字符串（校验后统一归一化为小写规范 UUID）。
 - **原子性与限制**：
   - 若 `host_list` 中**任一**主机处于装机中或清理未完成（`cleanup.state != "done"`），整个事务回滚，所有主机均不删除，返回 HTTP `400`（`The host delete failed.`）。
 - **响应**：
@@ -396,7 +406,7 @@ curl -s -X POST -H "Content-Type: application/json" \
 - **请求体**（JSON）：
   - `page_no`（int，必填）：页码，正整数（`>= 1`）。
   - `page_size`（int，必填）：每页数量，正整数（`1`–`100`）。
-  - `host_id`（string，可选）：精确匹配 `host_id`。
+  - `host_id`（string，可选）：精确匹配 `host_id`（合法 UUID 会先归一化为小写规范形式；非空且非 UUID 的字符串原样查询并返回空结果，不报错 `400`；空字符串 `""` 按下方通用空值规则忽略）。
   - `host_name`（string，可选）：精确匹配 `host_name`。
   - `bmc_ip`（string，可选）：精确匹配 `bmc_ip`。
   - `host_ip`（string，可选）：精确匹配 `host_ip`。
@@ -484,7 +494,7 @@ curl -s -X POST -H "Content-Type: application/json" \
 为指定裸机列表准备 Kickstart 模板、Cobbler system 配置及 PXE 引导，并逐台通过 `ipmitool` 设置下次 PXE 启动后重启机器。
 
 - **请求体**（JSON）：
-  - `host_list`（array\<object\>，必填）：1–100 项，每项至少包含 `bmc_ip`（IPv4 字符串），可选包含 `host_ip`（静态 IPv4 字符串，不含 CIDR；省略、`null` 或 `""` 时按 `reuse_host_ip` 策略决定）。同一请求内多个主机显式指定的非空 `host_ip` 不得重复。例如 `[{"bmc_ip": "10.10.10.1", "host_ip": "10.10.192.210"}]`。
+  - `host_list`（array\<object\>，必填）：1–100 项，每项至少包含 `bmc_ip`（IPv4 字符串），可选包含 `host_ip`（静态 IPv4 字符串，不含 CIDR；省略、`null` 或 `""` 时按 `reuse_host_ip` 策略决定）以及可选的 `host_id`（省略、`null` 或 `""` 时忽略；传入时校验为合法 UUID 并归一化为小写，但主机定位仍以 `bmc_ip` 为准）。同一请求内多个主机显式指定的非空 `host_ip` 不得重复。例如 `[{"bmc_ip": "10.10.10.1", "host_ip": "10.10.192.210"}]`。
   - `ks_name`（string，必填）：Kickstart 模板名（不含 `.ks`）。
   - `iso_name`（string，必填）：镜像基础名（不含架构后缀与 `.iso`）。
   - `arch`（string，必填）：镜像架构（默认 `x86_64` 或 `aarch64`）。
@@ -496,8 +506,8 @@ curl -s -X POST -H "Content-Type: application/json" \
   - **分配优先级**：① 单机显式指定 `host_ip`（允许位于装机网段 `os_start_ip/subnet_mask` 内且不在 `[os_start_ip, os_end_ip]` 池内的静态地址，但不得为网段/广播地址、当前选定 `gateway` 或 `[cobbler_client] ip`，且不能与其他主机冲突）；② 未指定且 `reuse_host_ip=true` 时复用主机已有 `host_ip`（同样执行网段与冲突校验，校验或冲突失败时直接将该主机标记 `failed`，不静默漂移）；③ 从 `[os_start_ip, os_end_ip]` 分配未占用且未与本批显式指定 IP、网关或服务端 IP 冲突的新地址。
   - **失败策略**：启动前失败（BMC/配置/冲突等）不改动数据库 `host_ip`；IPMI 重启失败（`power.start` 失败，未开始安装）会将 `host_ip` 精确恢复为本轮前的值（首次裸机释放为 `null`，重装机保留原值）；重启发出后的异步失败（`/cobbler/notify` 上报失败或调度超时判 `status=4`）保留已分配 `host_ip`，避免晚到成功回调前地址被其他主机抢占并支持同机重装直接复用。
 - **部分成功语义与响应说明**：
-  - **请求级失败（返回 HTTP `400`）**：参数格式错误（含 `host_ip` 格式非法、批内显式 `host_ip` 重复、`reuse_host_ip` 非布尔值）、Kickstart/脚本/镜像（含 Cobbler profile）不存在、`install_rpm` 校验或 `yum search` 失败、网关配置无效，或修改本地 PXE 默认配置失败。
-  - **逐主机处理结果（通常返回 HTTP `200`）**：进入主机循环后，单台主机失败（如数据库无该 `bmc_ip`、`host_ip` 越界/冲突、IP 池耗尽、BMC 不通、主机仍在装机中或清理未 `done`、Cobbler system 保存/DHCP 同步失败、IPMI 重启失败）**不会**中断同批其他主机；失败原因写入该主机对象的 `result: "failed"` 和 `reason`，整体仍返回 HTTP `200` 与 `data` 结果数组（即使所有主机都因各自前置校验失败而跳过，亦返回 `200`）。
+  - **请求级失败（返回 HTTP `400`）**：参数格式错误（含非法 `host_id`、`host_ip` 格式非法、批内显式 `host_ip` 重复、`reuse_host_ip` 非布尔值）、Kickstart/脚本/镜像（含 Cobbler profile）不存在、`install_rpm` 校验或 `yum search` 失败、网关配置无效、共享配置准备（写入 Kickstart 模板、设置 PXE 菜单、Cobbler `sync`）失败，或修改本地 PXE 默认配置失败。
+  - **逐主机处理结果（通常返回 HTTP `200`）**：进入主机循环后，单台主机失败（如数据库无该 `bmc_ip`、`host_ip` 越界/冲突、IP 池耗尽、BMC 不通、主机仍在装机中或清理未 `done`、单机 Cobbler system 创建/保存或 DHCP 同步失败、IPMI 重启失败）**不会**中断同批其他主机；失败原因写入该主机对象的 `result: "failed"` 和 `reason`，整体仍返回 HTTP `200` 与 `data` 结果数组（即使所有主机都因各自前置校验失败而跳过，亦返回 `200`）。
   - **结果含义**：单台返回 `result: "succeed"` 并附带 `installation_round`（UUID）及实际生效的 `host_ip`，仅表示已成功下发 PXE 重启指令，不代表操作系统已安装完成；启动前或重启失败的主机不会额外回填 `host_ip`。
 
 ```bash
