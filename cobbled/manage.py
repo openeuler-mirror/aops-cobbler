@@ -20,12 +20,13 @@ Description: Manager that start aops-cobbler
 from flask_apscheduler import APScheduler
 
 from cobbled.util.apscheduler import SchedulerConfig
-from flask import Flask
+from flask import Flask, request
 from flask.blueprints import Blueprint
 from flask_restful import Api
 from cobbled.conf import configuration
 from cobbled.log.log import LOGGER
 from cobbled.util.aes_util import ensure_production_aes_key
+from cobbled.webui_blueprint import register_webui
 
 try:
     from gevent import monkey, pywsgi
@@ -59,6 +60,8 @@ def init_application(name: str, settings, register_urls: list = None, config: di
         api = _register_blue_point(register_urls)
         api.init_app(app)
         app.register_blueprint(Blueprint('manager', __name__))
+
+    register_webui(app)
 
     # sync service config
     for config in [config for config in dir(settings) if not config.startswith("_")]:
@@ -105,7 +108,9 @@ def enforce_startup_gates():
 
 @app.before_request
 def _run_startup_gates_once():
-    # uWSGI / gunicorn 等直接导入 app 的入口，在首次请求前完成 DB 门禁。
+    if request.blueprint == "webui":
+        return None
+    # uWSGI / gunicorn 等直接导入 app 的入口，在首次 API 请求前完成 DB 门禁。
     try:
         enforce_startup_gates()
     except Exception as error:
