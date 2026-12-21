@@ -68,6 +68,9 @@ function create_config_file() {
   harakiri=$(get_config "${config_file}" "uwsgi" "harakiri")
   processes=$(get_config "${config_file}" "uwsgi" "processes")
   threads=$(get_config "${config_file}" "uwsgi" "threads")
+  if [[ -n "${processes}" ]] && [[ "${processes}" != "1" ]]; then
+    echo "[WARN] uwsgi processes=${processes} is ignored: the host scheduler runs inside the worker, only one worker is supported."
+  fi
   gevent=$(get_config "${config_file}" "uwsgi" "gevent")
 
   if [[ -z "${wsgi_file_name}" ]] || [[ -z "${ip}" ]] || [[ -z "${port}" ]] || [[ -z "${daemonize}" ]]; then
@@ -90,9 +93,11 @@ uwsgi-file=${wsgi_file_name}
 pidfile=${OUT_PATH}/${service_name}.pid
 callable=app
 enable-threads=true
+master=true
+lazy-apps=true
 http-timeout=${http_timeout}
 harakiri=${harakiri}
-processes=${processes}
+processes=1
 daemonize=${daemonize}" >"${OUT_PATH}"/"${service_name}".ini
   if [ -n "${gevent}" ]
   then
