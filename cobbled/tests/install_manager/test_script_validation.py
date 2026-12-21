@@ -23,6 +23,7 @@ from flask import Flask
 
 from cobbled.conf.constant import ScriptCons
 from cobbled.install_manager import view, workflow
+from cobbled.tests.install_manager import AFTER_INSTALL_TEMPLATE
 
 
 class TestAutoInstallScriptValidation(unittest.TestCase):
@@ -66,13 +67,13 @@ class TestAutoInstallScriptValidation(unittest.TestCase):
         self.context.enter_context(patch.object(view, "script_dir", str(self.script_dir)))
         self.context.enter_context(patch.object(view, "ks_dir", str(self.ks_dir)))
         self.context.enter_context(patch.object(workflow, "update_pxe_config_files"))
+        self.after_install_script = AFTER_INSTALL_TEMPLATE
         self.read_file = self.context.enter_context(patch.object(
             workflow.FileUtil, "read_file_content", side_effect=self.read_content))
 
-    @staticmethod
-    def read_content(path):
+    def read_content(self, path):
         if path == "/opt/aops/script/after_os_installed.sh":
-            return "echo installation-complete"
+            return self.after_install_script
         return Path(path).read_text(encoding="utf-8")
 
     def post(self, **fields):
@@ -127,13 +128,9 @@ class TestAutoInstallScriptValidation(unittest.TestCase):
         custom_script = self.script_dir / "setup.sh"
         custom_script.write_text('echo "${custom_value}"\necho \\$literal\n', encoding="utf-8")
 
-        def read_content(path):
-            if path == "/opt/aops/script/after_os_installed.sh":
-                return 'installation_round=$(sed -n "1p" /proc/cmdline)\necho "$installation_round"'
-            return Path(path).read_text(encoding="utf-8")
+        self.after_install_script += 'installation_round=$(sed -n "1p" /proc/cmdline)\necho "$installation_round"'
 
-        with patch.object(workflow.FileUtil, "read_file_content", side_effect=read_content):
-            response = self.post(script_name="setup")
+        response = self.post(script_name="setup")
 
         self.assertEqual(response.status_code, 200)
         content = self.remote.write_autoinstall_template.call_args.args[1]
@@ -212,10 +209,7 @@ class TestAutoInstallScriptValidation(unittest.TestCase):
     def test_generated_template_protects_hash_and_shell_substitution(self):
         (self.ks_dir / "test.ks").write_text(
             "rootpw --iscrypted $6$salt$hash\n", encoding="utf-8")
-        self.read_file.side_effect = lambda path: (
-            "installation_round=$(sed -n test /proc/cmdline)"
-            if path == "/opt/aops/script/after_os_installed.sh"
-            else Path(path).read_text(encoding="utf-8"))
+        self.after_install_script += "installation_round=$(sed -n test /proc/cmdline)"
 
         response = self.post()
 
@@ -226,12 +220,10 @@ class TestAutoInstallScriptValidation(unittest.TestCase):
 
     def test_gateway_override_is_rendered(self):
         script_path = Path(__file__).parents[3] / "script" / "after_os_installed.sh"
+        self.after_install_script = script_path.read_text(encoding="utf-8")
         with patch.object(view, "os_start_ip", "10.10.192.210"), patch.object(
                 view, "os_end_ip", "10.10.192.211"), patch.object(
-                view, "subnet_mask", "24"), patch.object(
-                workflow.FileUtil, "read_file_content", side_effect=lambda path:
-                          script_path.read_text(encoding="utf-8") if path.endswith("after_os_installed.sh")
-                          else Path(path).read_text(encoding="utf-8")):
+                view, "subnet_mask", "24"):
             response = self.post(gateway="10.10.192.1")
         self.assertEqual(response.status_code, 200)
         content = self.remote.write_autoinstall_template.call_args.args[1]
@@ -247,12 +239,10 @@ class TestAutoInstallScriptValidation(unittest.TestCase):
 
     def test_dotted_netmask_is_normalized_to_prefix(self):
         script_path = Path(__file__).parents[3] / "script" / "after_os_installed.sh"
+        self.after_install_script = script_path.read_text(encoding="utf-8")
         with patch.object(view, "os_start_ip", "10.10.192.210"), patch.object(
                 view, "os_end_ip", "10.10.192.211"), patch.object(
-                view, "subnet_mask", "255.255.255.0"), patch.object(
-                workflow.FileUtil, "read_file_content", side_effect=lambda path:
-                script_path.read_text(encoding="utf-8") if path.endswith("after_os_installed.sh")
-                else Path(path).read_text(encoding="utf-8")):
+                view, "subnet_mask", "255.255.255.0"):
             response = self.post()
         self.assertEqual(response.status_code, 200)
         content = self.remote.write_autoinstall_template.call_args.args[1]

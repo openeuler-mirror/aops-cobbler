@@ -1,9 +1,9 @@
 #!/bin/bash
-ip_addr=127.0.0.1
-port=8888
-rpms=(r_p_m_s)
-configured_gateway='g_a_t_e_w_a_y'
-prefix='s_u_b_n_e_t_m_a_s_k'
+ip_addr='__AOPS_CLIENT_IP__'
+port='__AOPS_CLIENT_PORT__'
+rpms=(__AOPS_RPMS__)
+configured_gateway='__AOPS_GATEWAY__'
+prefix='__AOPS_PREFIX__'
 
 notify_result() {
     local payload
@@ -282,7 +282,7 @@ else
 fi
 
 ## 软件包安装是可选步骤，失败不影响装机完成回报。
-if [[ "${rpms[0]}" != r_p_m_s ]]; then
+if [[ ${#rpms[@]} -gt 0 ]]; then
     yum install -y "${rpms[@]}" || echo "Failed to install requested packages" >&2
 fi
 

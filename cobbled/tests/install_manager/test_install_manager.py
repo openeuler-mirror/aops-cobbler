@@ -39,6 +39,7 @@ from cobbled.install_manager.lifecycle import InstallationConflict
 from cobbled.install_manager.workflow import (
     InstallationSettings, InstallationWorkflow, distribute_ip,
     render_after_os_installed_script)
+from cobbled.tests.install_manager import AFTER_INSTALL_TEMPLATE
 
 
 class TestDistributeIpCache(unittest.TestCase):
@@ -69,11 +70,161 @@ class TestAfterInstallScriptRendering(unittest.TestCase):
             script, "10.10.192.1", 8888, prefix=16)
 
         self.assertIn("prefix='16'", rendered_script)
-        self.assertNotIn("s_u_b_n_e_t_m_a_s_k", rendered_script)
+        self.assertNotIn("__AOPS_", rendered_script)
+        self.assertIn("rpms=()", rendered_script)
         self.assertIn("configured_gateway=''", rendered_script)
 
+    def test_only_explicit_placeholders_are_replaced(self):
+        body = "# default 127.0.0.1:8888\necho 127.0.0.1 8888 18888\n"
+        rendered = render_after_os_installed_script(
+            AFTER_INSTALL_TEMPLATE + body, "192.0.2.10", 9999, prefix=24)
+
+        self.assertIn("ip_addr='192.0.2.10'", rendered)
+        self.assertIn("port='9999'", rendered)
+        self.assertTrue(rendered.endswith(body))
+
+    def test_replacement_values_are_not_rendered_again(self):
+        for client_ip in ("cobbler-8888.local", "fd00::8888", "__AOPS_CLIENT_PORT__.__AOPS_PREFIX__"):
+            with self.subTest(client_ip=client_ip):
+                rendered = render_after_os_installed_script(
+                    AFTER_INSTALL_TEMPLATE, client_ip, 9999, prefix=24)
+                self.assertIn(f"ip_addr='{client_ip}'", rendered)
+
+    def test_single_quotes_preserve_shell_values(self):
+        client_ip, port, gateway, prefix = "client's $HOME", "port'1", "gateway'2", "prefix'3"
+        rendered = render_after_os_installed_script(
+            AFTER_INSTALL_TEMPLATE, client_ip, port, prefix, gateway=gateway)
+        script = rendered + r'printf "%s\n" "$ip_addr" "$port" "$configured_gateway" "$prefix"'
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.splitlines(), [client_ip, port, gateway, prefix])
+
+    def test_missing_placeholders_are_reported_in_order(self):
+        cases = (
+            ("ip_addr=127.0.0.1\nport=8888",
+             "__AOPS_CLIENT_IP__, __AOPS_CLIENT_PORT__, __AOPS_RPMS__, __AOPS_GATEWAY__, __AOPS_PREFIX__"),
+            (AFTER_INSTALL_TEMPLATE.replace("__AOPS_GATEWAY__", ""), "__AOPS_GATEWAY__"),
+            (AFTER_INSTALL_TEMPLATE.replace("'__AOPS_CLIENT_IP__'", "__AOPS_CLIENT_IP__"), "__AOPS_CLIENT_IP__"),
+            (AFTER_INSTALL_TEMPLATE.replace("'__AOPS_CLIENT_PORT__'", '"__AOPS_CLIENT_PORT__"'),
+             "__AOPS_CLIENT_PORT__"),
+            (AFTER_INSTALL_TEMPLATE.replace("(__AOPS_RPMS__)", "('__AOPS_RPMS__')"), "__AOPS_RPMS__"),
+            ("# ip_addr='__AOPS_CLIENT_IP__'\n"
+             + AFTER_INSTALL_TEMPLATE.replace("ip_addr='__AOPS_CLIENT_IP__'\n", ""),
+             "__AOPS_CLIENT_IP__"),
+            ("echo ok # '__AOPS_PREFIX__'\n"
+             + AFTER_INSTALL_TEMPLATE.replace("prefix='__AOPS_PREFIX__'\n", ""),
+             "__AOPS_PREFIX__"),
+        )
+        for template, missing in cases:
+            with self.subTest(missing=missing, template=template):
+                with self.assertRaises(ValueError) as ctx:
+                    render_after_os_installed_script(template, "192.0.2.10", 9999, prefix=24)
+                self.assertEqual(str(ctx.exception),
+                                 f"Invalid after-install script template; missing placeholders: {missing}")
+
+    def test_comment_lines_with_placeholders_are_preserved_verbatim(self):
+        comment = "# Example: ip_addr='__AOPS_CLIENT_IP__' port='__AOPS_CLIENT_PORT__'\n"
+        rendered = render_after_os_installed_script(
+            comment + AFTER_INSTALL_TEMPLATE, "192.0.2.10", 9999, prefix=24)
+        self.assertTrue(rendered.startswith(comment))
+        self.assertIn("\nip_addr='192.0.2.10'\n", rendered)
+
+    def test_empty_or_missing_template_reports_clear_error(self):
+        for template in (None, "", "   \n\t  "):
+            with self.subTest(template=template):
+                with self.assertRaises(ValueError) as ctx:
+                    render_after_os_installed_script(template, "192.0.2.10", 9999, prefix=24)
+                self.assertEqual(str(ctx.exception),
+                                 "After-install script template is empty or does not exist")
+
+    def test_invalid_render_arguments_are_rejected_instead_of_coerced(self):
+        cases = (
+            {"client_ip": None},
+            {"client_ip": ""},
+            {"client_ip": "   "},
+            {"client_ip": 123},
+            {"port": None},
+            {"port": True},
+            {"port": ""},
+            {"port": 0},
+            {"port": 65536},
+            {"prefix": None},
+            {"prefix": False},
+            {"prefix": ""},
+            {"prefix": -1},
+            {"prefix": 33},
+            {"gateway": None},
+            {"gateway": True},
+            {"gateway": 123},
+        )
+        defaults = {
+            "template": AFTER_INSTALL_TEMPLATE,
+            "client_ip": "192.0.2.10",
+            "port": 8888,
+            "prefix": 24,
+            "gateway": "",
+        }
+        for override in cases:
+            with self.subTest(override=override):
+                with self.assertRaises(ValueError):
+                    render_after_os_installed_script(**{**defaults, **override})
+
+    def test_missing_after_install_file_fails_with_clear_message(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "sample.ks").write_text("", encoding="utf-8")
+            missing_script = Path(directory, "missing_after.sh")
+            settings = InstallationSettings(
+                ks_dir=directory, script_dir=directory, client_ip="192.0.2.10",
+                port=9999, subnet_mask=24, os_start_ip="192.0.2.100",
+                os_end_ip="192.0.2.110", after_install_script=str(missing_script))
+            remote = Mock()
+            remote.get_distro.return_value = {"name": "sample-x86_64"}
+            remote.get_profile.return_value = {"autoinstall": "sample.ks"}
+            workflow = InstallationWorkflow(
+                settings, connect_cobbler=lambda: (remote, "token"), host_store=Mock(), power=Mock())
+            with patch("cobbled.install_manager.workflow.LOGGER") as logger:
+                result = workflow.run(host_list=[{"bmc_ip": "192.0.2.20"}], ks_name="sample",
+                                      iso_name="sample", arch="x86_64")
+
+        self.assertEqual(result.code, 400)
+        self.assertIsNone(result.data)
+        self.assertEqual(result.msg, "After-install script template is empty or does not exist")
+        logger.error.assert_called_once()
+        workflow.host_store.assert_not_called()
+        self.assertEqual(workflow.power.mock_calls, [])
+
+    def test_invalid_template_fails_before_cobbler_writes_or_ipmi(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "sample.ks").write_text("", encoding="utf-8")
+            script = Path(directory, "after.sh")
+            script.write_text("ip_addr=127.0.0.1\nport=8888", encoding="utf-8")
+            settings = InstallationSettings(
+                ks_dir=directory, script_dir=directory, client_ip="192.0.2.10",
+                port=9999, subnet_mask=24, os_start_ip="192.0.2.100",
+                os_end_ip="192.0.2.110", after_install_script=str(script))
+            remote = Mock()
+            remote.get_distro.return_value = {"name": "sample-x86_64"}
+            remote.get_profile.return_value = {"autoinstall": "sample.ks"}
+            workflow = InstallationWorkflow(
+                settings, connect_cobbler=lambda: (remote, "token"), host_store=Mock(), power=Mock())
+            with patch("cobbled.install_manager.workflow.LOGGER") as logger:
+                result = workflow.run(host_list=[{"bmc_ip": "192.0.2.20"}], ks_name="sample",
+                                      iso_name="sample", arch="x86_64")
+
+        self.assertEqual(result.code, 400)
+        self.assertIsNone(result.data)
+        self.assertIn("missing placeholders: __AOPS_CLIENT_IP__", result.msg)
+        logger.error.assert_called_once()
+        self.assertEqual(remote.method_calls, [
+            call.get_distro("sample-x86_64"), call.get_profile("sample-x86_64")])
+        workflow.host_store.assert_not_called()
+        self.assertEqual(workflow.power.mock_calls, [])
+
+    def test_invalid_rpm_takes_precedence_over_missing_placeholders(self):
+        with self.assertRaises(ValueError) as ctx:
+            render_after_os_installed_script("", "192.0.2.10", 9999, prefix=24, install_rpm="-y")
+        self.assertEqual(str(ctx.exception), InstallCons.CHECK_RPM_NAME_TIPS)
+
     def test_invalid_install_rpm_raises_value_error(self):
-        template = "server=127.0.0.1:8888 gw=g_a_t_e_w_a_y prefix=s_u_b_n_e_t_m_a_s_k rpms=r_p_m_s"
         invalid_rpms = [
             123,
             ["vim"],
@@ -87,7 +238,7 @@ class TestAfterInstallScriptRendering(unittest.TestCase):
             with self.subTest(install_rpm=invalid_rpm):
                 with self.assertRaises(ValueError) as ctx:
                     render_after_os_installed_script(
-                        template, "10.10.192.1", 8888, prefix=24,
+                        AFTER_INSTALL_TEMPLATE, "10.10.192.1", 8888, prefix=24,
                         install_rpm=invalid_rpm)
                 self.assertEqual(str(ctx.exception), InstallCons.CHECK_RPM_NAME_TIPS)
 
@@ -107,7 +258,7 @@ class TestAfterInstallScriptRendering(unittest.TestCase):
                                "CobblerInstallationConfiguration.for_image",
                                return_value=MagicMock()), \
                             patch("cobbled.install_manager.workflow."
-                                  "FileUtil.read_file_content", return_value="echo installed"):
+                                  "FileUtil.read_file_content", side_effect=["", AFTER_INSTALL_TEMPLATE]):
                         result = workflow.run(host_list=[], ks_name="sample",
                                               iso_name="sample", arch="x86_64")
                     self.assertEqual(result.code, 400)

@@ -20,6 +20,7 @@ from cobbled.install_manager.workflow import (
     InstallationWorkflow,
     distribute_ip,
 )
+from cobbled.tests.install_manager import AFTER_INSTALL_TEMPLATE
 
 
 class _InMemoryHostProxy(HostProxy):
@@ -35,7 +36,7 @@ class TestHostIpAllocation(unittest.TestCase):
         root = Path(config_dir)
         (root / "test.ks").write_text("test-template", encoding="utf-8")
         after_script = root / "after.sh"
-        after_script.write_text("echo 127.0.0.1 8888 s_u_b_n_e_t_m_a_s_k", encoding="utf-8")
+        after_script.write_text(AFTER_INSTALL_TEMPLATE, encoding="utf-8")
 
         engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(engine)

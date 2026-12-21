@@ -17,6 +17,7 @@ from cobbled.conf.constant import HostCons, InstallCons
 from cobbled.install_manager import power, workflow
 from cobbled.install_manager.power import IPMIPower
 from cobbled.install_manager.workflow import InstallationSettings, InstallationWorkflow
+from cobbled.tests.install_manager import AFTER_INSTALL_TEMPLATE
 
 
 class TestAutoInstallBootOrder(unittest.TestCase):
@@ -79,7 +80,7 @@ class TestAutoInstallBootOrder(unittest.TestCase):
         root = Path(config_dir)
         (root / "test.ks").write_text("test-template")
         after_script = root / "after.sh"
-        after_script.write_text("echo 127.0.0.1 8888 s_u_b_n_e_t_m_a_s_k")
+        after_script.write_text(AFTER_INSTALL_TEMPLATE, encoding="utf-8")
         self.bmc_check = self.stack.enter_context(patch.object(
             power.HostChecker, "bmc_connection_error", return_value=None))
         self.stack.enter_context(patch.object(power.AesUtil, "decrypt_stored",

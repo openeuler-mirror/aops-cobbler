@@ -167,8 +167,13 @@ class InstallationWorkflow:
                 normalized_client_ip = ""
             reserved_network_ips = {ip for ip in (selected_gateway, normalized_client_ip) if ip}
 
-            after_os_installed = render_after_os_installed_script(
-                after_os_installed, client_ip, port, prefix, install_rpm, selected_gateway)
+            try:
+                after_os_installed = render_after_os_installed_script(
+                    after_os_installed, client_ip, port, prefix, install_rpm, selected_gateway)
+            except ValueError as error:
+                LOGGER.error("Failed to render after-install script %s: %s",
+                             self.settings.after_install_script, error)
+                return InstallationResult.failed(str(error))
             ks_content = ks_content + "\n%post\n" + escape_shell_for_cheetah(after_os_installed) + "\n%end\n"
 
             # 11，将自定义脚本内容添加到ks文件中
@@ -547,19 +552,75 @@ def prefix_pxe_boot_arguments(content):
     return _LEGACY_PXE_FLAG_ARGUMENT.sub("inst.kssendmac", content)
 
 
+_REQUIRED_AFTER_INSTALL_PLACEHOLDERS = (
+    ("__AOPS_CLIENT_IP__", "'__AOPS_CLIENT_IP__'"),
+    ("__AOPS_CLIENT_PORT__", "'__AOPS_CLIENT_PORT__'"),
+    ("__AOPS_RPMS__", "(__AOPS_RPMS__)"),
+    ("__AOPS_GATEWAY__", "'__AOPS_GATEWAY__'"),
+    ("__AOPS_PREFIX__", "'__AOPS_PREFIX__'"),
+)
+_AFTER_INSTALL_PLACEHOLDER_PATTERN = re.compile(
+    "|".join(re.escape(delimited) for _, delimited in _REQUIRED_AFTER_INSTALL_PLACEHOLDERS)
+)
+
+
+def _quote_single_quoted_shell(value):
+    return "'" + str(value).replace("'", "'\"'\"'") + "'"
+
+
+def _validate_after_install_render_args(template, client_ip, port, prefix, gateway):
+    if not isinstance(template, str) or not template.strip():
+        raise ValueError("After-install script template is empty or does not exist")
+    if not isinstance(client_ip, str) or not client_ip.strip():
+        raise ValueError("Invalid after-install client_ip")
+    if (isinstance(port, bool)
+            or not isinstance(port, (int, str))
+            or (isinstance(port, int) and not 1 <= port <= 65535)
+            or (isinstance(port, str) and not port.strip())):
+        raise ValueError("Invalid after-install port")
+    if (isinstance(prefix, bool)
+            or not isinstance(prefix, (int, str))
+            or (isinstance(prefix, int) and not 0 <= prefix <= 32)
+            or (isinstance(prefix, str) and not prefix.strip())):
+        raise ValueError("Invalid after-install prefix")
+    if not isinstance(gateway, str):
+        raise ValueError("Invalid after-install gateway")
+
+
 def render_after_os_installed_script(template, client_ip, port, prefix, install_rpm=None,
                                      gateway=""):
     """Render values that are only known when an installation is started."""
     rpm_list = parse_install_rpms(install_rpm)
     if rpm_list is None:
         raise ValueError(InstallCons.CHECK_RPM_NAME_TIPS)
-    rendered = template.replace("127.0.0.1", client_ip).replace("8888", str(port))
-    rendered = rendered.replace("g_a_t_e_w_a_y", gateway)
-    rendered = rendered.replace("s_u_b_n_e_t_m_a_s_k", str(prefix))
-    if rpm_list:
-        package_args = " ".join(shlex.quote(package) for package in rpm_list)
-        rendered = rendered.replace("r_p_m_s", package_args, 1)
-    return rendered
+
+    _validate_after_install_render_args(template, client_ip, port, prefix, gateway)
+
+    active_template = "\n".join(
+        line.split("#", 1)[0]
+        for line in template.splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    missing = [
+        name
+        for name, delimited in _REQUIRED_AFTER_INSTALL_PLACEHOLDERS
+        if delimited not in active_template
+    ]
+    if missing:
+        raise ValueError(f"Invalid after-install script template; missing placeholders: {', '.join(missing)}")
+
+    replacements = {
+        "'__AOPS_CLIENT_IP__'": _quote_single_quoted_shell(client_ip),
+        "'__AOPS_CLIENT_PORT__'": _quote_single_quoted_shell(port),
+        "(__AOPS_RPMS__)": "(" + " ".join(shlex.quote(package) for package in rpm_list) + ")",
+        "'__AOPS_GATEWAY__'": _quote_single_quoted_shell(gateway),
+        "'__AOPS_PREFIX__'": _quote_single_quoted_shell(prefix),
+    }
+    return "".join(
+        line if line.lstrip().startswith("#")
+        else _AFTER_INSTALL_PLACEHOLDER_PATTERN.sub(lambda match: replacements[match.group(0)], line)
+        for line in template.splitlines(keepends=True)
+    )
 
 
 def update_pxe_config_files(config_dir=InstallCons.PXE_CONFIG_DIR):

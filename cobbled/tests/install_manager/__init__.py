@@ -10,3 +10,11 @@
 # PURPOSE.
 # See the Mulan PSL v2 for more details.
 # ******************************************************************************/
+
+AFTER_INSTALL_TEMPLATE = """\
+ip_addr='__AOPS_CLIENT_IP__'
+port='__AOPS_CLIENT_PORT__'
+rpms=(__AOPS_RPMS__)
+configured_gateway='__AOPS_GATEWAY__'
+prefix='__AOPS_PREFIX__'
+"""
