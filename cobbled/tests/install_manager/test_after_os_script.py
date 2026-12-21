@@ -13,7 +13,7 @@ from cobbled.install_manager.workflow import render_after_os_installed_script
 class TestAfterOsScript(unittest.TestCase):
     def run_script(self, *, gateway="", runtime_gateway="", bmc_ip="192.0.2.20",
                    existing_gateway="192.0.2.254", ifcfg_content=None,
-                   keyfile_content=None, packages=None, fail_ifcfg_update=False,
+                   keyfile_content=None, packages=None, port=8888, fail_ifcfg_update=False,
                    fail_packages="", missing_ifcfg=False, missing_ifcfg_dir=False,
                    fail_nmcli=False, legacy_bmc=False, no_keyfile=False,
                    extra_keyfiles=None, without_nmcli=False, without_ipmitool=False,
@@ -201,7 +201,7 @@ fi
                     (bindir / name).symlink_to(shutil.which(name))
             source = Path(__file__).parents[3] / "script" / "after_os_installed.sh"
             script = render_after_os_installed_script(
-                source.read_text(encoding="utf-8"), "192.0.2.10", 8888, 24,
+                source.read_text(encoding="utf-8"), "192.0.2.10", port, 24,
                 packages, gateway)
             script = script.replace("/proc/cmdline", str(cmdline))
             script = script.replace("/etc/sysconfig/network-scripts/ifcfg-", str(ifcfg_dir / "ifcfg-"))
@@ -233,6 +233,15 @@ fi
             return (result, config_path.read_text(encoding="utf-8") if config_path.exists() else "",
                     curl_log.read_text(encoding="utf-8") if curl_log.exists() else "",
                     yum_log.read_text(encoding="utf-8") if yum_log.exists() else "")
+
+    def test_non_default_callback_port_with_and_without_packages(self):
+        for packages, expected_yum in ((None, ""), ("", ""), ("vim,git", "[install][-y][vim][git]\n")):
+            with self.subTest(packages=packages):
+                result, _, notified, yum_log = self.run_script(port=9999, packages=packages)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('"result":"success"', notified)
+                self.assertEqual(notified.split()[-1], "http://192.0.2.10:9999/cobbler/notify")
+                self.assertEqual(yum_log, expected_yum)
 
     def test_no_runtime_gateway_preserves_existing_gateway_and_installs_multiple_packages(self):
         result, config, notified, yum_log = self.run_script(packages="vim,git")
