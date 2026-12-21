@@ -19,6 +19,10 @@ export const HEALTH_STATUS_META = {
 };
 
 export const ROUTES = {
+    hosts: { title: "主机与装机" },
+    iso: { title: "ISO 镜像" },
+    kickstart: { title: "Kickstart 模板" },
+    scripts: { title: "装机脚本" },
     health: { title: "系统自检" },
 };
 
@@ -47,7 +51,7 @@ export function getSelectedHosts(state) {
 }
 
 export const appState = {
-    route: "health",
+    route: "hosts",
     health: { snapshot: null, error: null, requestSeq: 0 },
     hosts: {
         items: [],

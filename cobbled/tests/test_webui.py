@@ -117,8 +117,13 @@ class TestWebUI(unittest.TestCase):
             "css/components.css",
             "js/main.js",
             "js/api.js",
+            "js/validators.js",
             "js/state.js",
             "js/ui.js",
+            "js/views/hosts.js",
+            "js/views/iso.js",
+            "js/views/kickstart.js",
+            "js/views/scripts.js",
             "js/views/health.js",
         )
         self.assertEqual(list(Path(WEBUI_DIR).rglob("*.py")), [])
