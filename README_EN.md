@@ -2,7 +2,7 @@ English | [简体中文](./README.md)
 
 # aops-cobbler
 
-aops-cobbler is the automated OS installation backend for the A-Ops platform. It calls the Cobbler API to manage ISO images, Kickstart configurations, bare-metal hosts, and installation tasks. It also manages installation scripts and tracks installation status. This repository provides only the REST API and does not include a web UI.
+aops-cobbler is the automated OS installation service for the A-Ops platform. It calls the Cobbler API to manage ISO images, Kickstart configurations, bare-metal hosts, and installation tasks. It also manages installation scripts and tracks installation status. The service includes a built-in Web UI served at `/` alongside its REST API.
 
 Quick links: [Prerequisites](#prerequisites) | [Local development and testing](#local-development-and-testing) | [Production deployment](#production-deployment) | [Configuration and path reference](#configuration-and-path-reference) | [REST API docs](./docs/api.md)
 
@@ -97,7 +97,7 @@ curl --fail --show-error --include \
   "http://127.0.0.1:8888/cobbler/health?mode=live"
 ```
 
-No page is registered at `/`, so a `404` there does not mean the service failed to start. To download the host import CSV template, call the read-only `GET /cobbler/getHostTemplateFile` endpoint.
+After the service starts, open `http://127.0.0.1:8888/` (or `http://<cobbler_client.ip>:<cobbler_client.port>/`) in a browser to use the built-in Web UI covering hosts and installation, ISO images, Kickstart templates, post-installation scripts, and system health checks. The Web UI is served as static assets with no extra frontend build dependencies; it still provides no built-in authentication or TLS and should remain on an isolated management network. To download the host import CSV template directly, call `GET /cobbler/getHostTemplateFile`.
 
 ### 5. Run tests and inspect the layout
 
@@ -114,7 +114,7 @@ Main directories:
 
 | Path | Purpose |
 | --- | --- |
-| `cobbled/` | API entry point, business modules, database access, and utilities |
+| `cobbled/` | API entry point, business modules, built-in Web UI (`webui/`), database access, and utilities |
 | `cobbled/tests/` | Unit tests, regression tests, startup script tests, and manual integration scripts |
 | `conf/` | Application configuration template |
 | `database/` | Database initialization SQL and upgrade scripts for existing databases in `migrations/` |

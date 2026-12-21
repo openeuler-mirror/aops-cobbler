@@ -2,7 +2,7 @@
 
 # aops-cobbler
 
-aops-cobbler 是 A-Ops 平台的操作系统自动安装后端服务，通过 Cobbler API 管理 ISO 镜像、Kickstart 配置、裸机主机和安装任务，并负责安装脚本管理与状态跟踪。本仓库只提供 REST API，不包含 Web 管理页面。
+aops-cobbler 是 A-Ops 平台的操作系统自动安装服务，通过 Cobbler API 管理 ISO 镜像、Kickstart 配置、裸机主机和安装任务，并负责安装脚本管理与状态跟踪。服务内置同源 Web 管理台，启动后访问根路径 `/` 即可使用，同时提供完整的 REST API。
 
 快速跳转：[前置条件](#前置条件) | [本地开发与测试](#本地开发与测试) | [生产部署](#生产部署) | [配置与路径参考](#配置与路径参考) | [REST API 文档](./docs/api.md)
 
@@ -97,7 +97,7 @@ curl --fail --show-error --include \
   "http://127.0.0.1:8888/cobbler/health?mode=live"
 ```
 
-根路径 `/` 没有注册页面，返回 `404` 不代表服务异常。如需下载主机批量导入 CSV 模板，调用只读接口 `GET /cobbler/getHostTemplateFile`。
+服务启动后，在浏览器访问根路径 `http://127.0.0.1:8888/`（或 `http://<cobbler_client.ip>:<cobbler_client.port>/`）即可打开内置 Web 管理台，包含主机与装机、ISO 镜像、Kickstart 模板、装机脚本与系统自检五个视图。管理台由纯静态资源直接提供，无额外前端构建依赖，仍不内置身份认证或 TLS，仅应在隔离管理网段内访问。如需直接下载主机批量导入 CSV 模板，也可调用 `GET /cobbler/getHostTemplateFile`。
 
 ### 5. 运行测试与目录说明
 
@@ -114,7 +114,7 @@ bash cobbled/tests/test_startup_config.sh
 
 | 路径 | 用途 |
 | --- | --- |
-| `cobbled/` | API 入口、业务模块、数据库访问与工具函数 |
+| `cobbled/` | API 入口、业务模块、内置 Web 管理台（`webui/`）、数据库访问与工具函数 |
 | `cobbled/tests/` | 单元测试、回归测试、启动脚本测试与手动联调脚本 |
 | `conf/` | 业务配置模板 |
 | `database/` | 数据库初始化 SQL 与存量库升级脚本（`migrations/`） |

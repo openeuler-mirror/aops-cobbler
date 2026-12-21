@@ -1,15 +1,21 @@
 import { getHealth } from "./api.js";
-import { appState, HEALTH_STATUS_META, ROUTES } from "./state.js";
-import { closeDrawer, renderErrorNotice } from "./ui.js";
+import { appState, hasActiveHostWork, HEALTH_STATUS_META, ROUTES } from "./state.js";
+import { closeDrawer, renderErrorNotice, showToast } from "./ui.js";
+import * as hosts from "./views/hosts.js";
+import * as iso from "./views/iso.js";
+import * as kickstart from "./views/kickstart.js";
+import * as scripts from "./views/scripts.js";
 import * as health from "./views/health.js";
 
-const views = { health };
+const views = { hosts, iso, kickstart, scripts, health };
 const container = document.getElementById("mainPane");
 const sidebar = document.getElementById("sidebar");
 const menuButton = document.getElementById("mobileMenuBtn");
 const mobile = matchMedia("(max-width: 860px)");
-const ctx = { container, setHealthSnapshot, navigate };
+const ctx = { container, setHealthSnapshot, syncPolling, navigate };
 let currentView;
+let pollTimer;
+let polling = false;
 
 function setHealthSnapshot(snapshot, error = null) {
     appState.health.snapshot = snapshot;
@@ -41,6 +47,37 @@ async function refreshHealth() {
     }
 }
 
+function shouldPoll() {
+    return appState.route === "hosts" && document.visibilityState === "visible"
+        && !appState.hosts.writing && hasActiveHostWork(appState.hosts.items);
+}
+
+async function pollHosts() {
+    if (!shouldPoll()) {
+        syncPolling();
+        return;
+    }
+    if (polling) return;
+    polling = true;
+    try {
+        await hosts.silentRefresh(ctx);
+    } catch (error) {
+        if (shouldPoll()) showToast(error.message, "err");
+    } finally {
+        polling = false;
+        syncPolling();
+    }
+}
+
+function syncPolling() {
+    if (shouldPoll()) {
+        pollTimer ??= setInterval(pollHosts, 5000);
+    } else {
+        clearInterval(pollTimer);
+        pollTimer = undefined;
+    }
+}
+
 function setMenuOpen(open) {
     const wasOpen = sidebar.classList.contains("is-open");
     sidebar.classList.toggle("is-open", open);
@@ -54,12 +91,12 @@ function setMenuOpen(open) {
 }
 
 function navigate(route) {
-    location.hash = Object.hasOwn(ROUTES, route) ? route : "health";
+    location.hash = Object.hasOwn(ROUTES, route) ? route : "hosts";
 }
 
 async function renderRoute() {
     const requested = location.hash.slice(1);
-    const route = Object.hasOwn(ROUTES, requested) ? requested : "health";
+    const route = Object.hasOwn(ROUTES, requested) ? requested : "hosts";
     if (requested !== route) history.replaceState(null, "", "#" + route);
 
     const firstLoad = !currentView;
@@ -69,6 +106,7 @@ async function renderRoute() {
     setMenuOpen(false);
     appState.route = route;
     currentView = views[route];
+    syncPolling();
     for (const link of sidebar.querySelectorAll("[data-view]")) {
         const active = link.dataset.view === route;
         link.classList.toggle("is-active", active);
@@ -87,6 +125,7 @@ async function renderRoute() {
     renderHealthError();
     if (!firstLoad) container.focus({ preventScroll: true });
     window.scrollTo(0, 0);
+    syncPolling();
 }
 
 menuButton.addEventListener("click", () => setMenuOpen(true));
@@ -99,6 +138,7 @@ document.addEventListener("keydown", event => {
     if (event.key === "Escape" && sidebar.classList.contains("is-open")) setMenuOpen(false);
 });
 mobile.addEventListener("change", () => setMenuOpen(false));
+document.addEventListener("visibilitychange", syncPolling);
 window.addEventListener("hashchange", renderRoute);
 document.getElementById("endpointHost").textContent = location.host;
 renderRoute();
