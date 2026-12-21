@@ -51,7 +51,7 @@ class InstallationLifecycle:
                 raise InstallationConflict("主机正在安装")
             round_id = str(uuid4())
             host.installation_round = round_id
-            host.installation_started_at = self.clock()
+            host.installation_started_at = None
             host.installation_system = f"{host.host_name}-{host.host_id}-{round_id}"
             host.status = 3
             if task is not None:
@@ -141,9 +141,9 @@ class InstallationLifecycle:
                 host.installation_started_at = self.clock()
 
     def finish(self, host_id, round_id, *, succeeded, host_ip=None,
-               expected_started_at=None, verify_source=False,
+               expected_started_at=_UNSET, verify_source=False,
                restore_host_ip=_UNSET):
-        """结果与清理任务同事务提交；失败不能覆盖已确认的安装完成。"""
+        """同事务提交结果和清理任务，返回主机状态是否改变。"""
         lock_ip = (
             restore_host_ip
             if (not succeeded and restore_host_ip not in (_UNSET, None, ""))
@@ -154,7 +154,7 @@ class InstallationLifecycle:
                 host = self._host(host_id)
                 if host is None or not round_id or host.installation_round != round_id:
                     raise InstallationConflict("安装轮次缺失或不匹配")
-                if expected_started_at is not None and host.installation_started_at != expected_started_at:
+                if expected_started_at is not _UNSET and host.installation_started_at != expected_started_at:
                     raise InstallationConflict("安装启动时间已更新")
                 task = self._cleanup(host_id)
                 if task is not None and task.round_id != round_id:
@@ -163,6 +163,7 @@ class InstallationLifecycle:
                     LOGGER.warning(
                         "Installation notification source %s does not match reserved IP %s for host %s, round %s",
                         host_ip, host.host_ip, host_id, round_id)
+                previous_status = host.status
                 if succeeded:
                     host.status = 1
                     if host_ip:
@@ -184,7 +185,9 @@ class InstallationLifecycle:
                         host_id=host_id, round_id=round_id,
                         system_name=host.installation_system, state="pending",
                         failures=0, next_attempt_at=self.clock()))
+                status_changed = host.status != previous_status
                 self.session.commit()
+                return status_changed
             except Exception:
                 self.session.rollback()
                 raise

@@ -49,9 +49,52 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(config.script["MAX_CONTENT_LENGTH"], 10240)
 
     def test_rpm_search_timeout_is_bounded(self):
-        for value in (0, -1, 31):
+        for value in (0, -1, 31, "0 * 60", "2 * 16"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 self.load_config(f"[host]\nrpm_search_timeout={value}\n")
+
+    def test_host_overrides_are_local_to_each_config(self):
+        original = default_config.host.copy()
+        first = self.load_config("[host]\nenable_install_log_check=true\n", default_config)
+        second = self.load_config("", default_config)
+        self.assertIs(first.host["ENABLE_INSTALL_LOG_CHECK"], True)
+        self.assertIsNot(first.host, second.host)
+        self.assertIsNot(second.host, default_config.host)
+        self.assertEqual(default_config.host, original)
+        self.assertEqual(second.host, original)
+
+    def test_install_log_check_requires_a_boolean(self):
+        for raw in ("true", "1", "yes", "on", "false", "0", "no", "off"):
+            with self.subTest(raw=raw):
+                config = self.load_config(f"[host]\nenable_install_log_check={raw}\n")
+                self.assertIs(config.host["ENABLE_INSTALL_LOG_CHECK"], raw in ("true", "1", "yes", "on"))
+        for raw in ("", "   ", "2", "-1", "invalid"):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                self.load_config(f"[host]\nenable_install_log_check={raw}\n", default_config)
+
+    def test_optional_empty_values_keep_defaults(self):
+        config = self.load_config("[host]\ngateway=\n[crypto]\nkey=\n", default_config)
+        self.assertEqual(config.host["GATEWAY"], default_config.host["GATEWAY"])
+        self.assertEqual(config.crypto["KEY"], default_config.crypto["KEY"])
+
+    def test_host_intervals_require_positive_integers(self):
+        for key in (
+            "os_installed_time", "scheduler_interval_time",
+            "install_log_startup_timeout", "install_log_stall_timeout",
+        ):
+            for raw in ("", "   ", "0", "0 * 60", "-1", "invalid"):
+                with self.subTest(key=key, raw=raw), self.assertRaises(ValueError):
+                    self.load_config(f"[host]\n{key}={raw}\n", default_config)
+            with self.subTest(key=key):
+                config = self.load_config(f"[host]\n{key}=1\n", default_config)
+                self.assertEqual(config.host[key.upper()], 1)
+
+    def test_scheduler_interval_is_bounded(self):
+        config = self.load_config("[host]\nscheduler_interval_time=59\n")
+        self.assertEqual(config.host["SCHEDULER_INTERVAL_TIME"], 59)
+        for raw in ("60", "2 * 30"):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                self.load_config(f"[host]\nscheduler_interval_time={raw}\n")
 
     def test_other_values_remain_strings(self):
         config = self.load_config(
