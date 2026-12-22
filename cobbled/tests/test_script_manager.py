@@ -171,6 +171,29 @@ class TestUploadScript(unittest.TestCase):
 class TestQueryScript(unittest.TestCase):
     """Tests for QueryScript post method."""
 
+    def test_query_script_rejects_non_string_filter_and_ignores_directories(self):
+        """Reject non-string filters and skip directories or non-.sh entries."""
+        with tempfile.TemporaryDirectory() as upload_dir, \
+                patch("cobbled.script_manager.view.upload_dir", upload_dir):
+            with open(os.path.join(upload_dir, SCRIPT_NAME + ".sh"), "w", encoding="utf-8") as f:
+                f.write(SCRIPT_CONTENT)
+            os.mkdir(os.path.join(upload_dir, "backup_dir"))
+            with open(os.path.join(upload_dir, "notes.txt"), "w", encoding="utf-8") as f:
+                f.write("not a script")
+
+            with APP.test_request_context(json={"script_name": 123}):
+                rejected = QueryScript().post()
+            self.assertEqual(rejected.status_code, 400)
+            self.assertEqual(
+                rejected.get_json(),
+                {"code": 400, "msg": ScriptCons.CHECK_SCRIPT_NAME_TIPS})
+
+            with APP.test_request_context(json={"script_name": ""}):
+                result = QueryScript().post()
+            self.assertEqual(
+                result,
+                [{"script_name": SCRIPT_NAME + ".sh", "script_content": SCRIPT_CONTENT}])
+
     @patch("cobbled.script_manager.view.FileUtil")
     def test_query_script(self, mock_file):
         """Test post returns list of scripts when filter is empty."""
