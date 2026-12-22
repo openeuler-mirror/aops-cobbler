@@ -201,6 +201,17 @@ class TestDeleteKickstart(KickstartTestBase):
 class TestQueryKickstart(KickstartTestBase):
     """Tests for QueryKickstart post method."""
 
+    def test_query_kickstart_rejects_non_string_filter(self):
+        """Non-string ks_name values are rejected with a validation error."""
+        for ks_name in (123, [], {}):
+            with self.subTest(ks_name=ks_name), \
+                    APP.test_request_context(json={"ks_name": ks_name}):
+                result = QueryKickstart().post()
+            self.assertEqual(result.status_code, 400)
+            self.assertEqual(
+                result.get_json(),
+                {"code": 400, "msg": KsCons.CHECK_KS_NAME_TIPS})
+
     @patch("cobbled.ks_manager.view.configuration")
     def test_query_kickstart(self, mock_config):
         """Test post returns all kickstart files ordered by mtime descending."""
