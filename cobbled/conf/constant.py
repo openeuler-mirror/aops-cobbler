@@ -123,6 +123,9 @@ class KsCons:
     CHECK_KS_NAME_TIPS = "The ks name can not be none and must be [A-Za-z0-9_-] and length less than 128."
     CHECK_KS_CONTENT_TIPS = "The ks content can not be none"
     CHECK_KS_EXITS_TIPS = "The kickstart file not exist."
+    CHECK_KS_VALIDATOR_MISSING_TIPS = "ksvalidator is not installed or not on PATH."
+    CHECK_KS_VALIDATOR_TIMEOUT_TIPS = "ksvalidator validation timed out."
+    CHECK_KS_VALIDATOR_RUN_TIPS = "Failed to run ksvalidator."
 
     ADD_KS_SUCCESS_TIPS = "The kickstart add successfully."
     UPDATE_KS_SUCCESS_TIPS = "The kickstart update successfully."
@@ -176,6 +179,8 @@ class ScriptCons:
     CHECK_SCRIPT_SIZE_TIPS = "The script file is too large and must be less than "
     CHECK_SCRIPT_EXITS_TIPS = "The script file not exist."
     CHECK_SCRIPT_FILE_TIPS = "The script file can not be none."
+    CHECK_SCRIPT_SYNTAX_TOOL_MISSING_TIPS = "bash is not installed or not on PATH."
+    CHECK_SCRIPT_SYNTAX_TOOL_RUN_TIPS = "Failed to run bash syntax check."
     UPLOAD_SCRIPT_SUCCESS_TIPS = "The script file upload successfully."
     DELETE_SCRIPT_SUCCESS_TIPS = "The script file delete successfully."
 

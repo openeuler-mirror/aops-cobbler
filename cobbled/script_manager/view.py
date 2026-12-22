@@ -75,7 +75,13 @@ class UploadScript(Resource):
                 temp_file.flush()
 
                 # 使用bash -n命令校验脚本文件是否有语法错误
-                check_script_result = subprocess.run(['bash', '-n', temp_file.name], capture_output=True, text=True)
+                try:
+                    check_script_result = subprocess.run(
+                        ['bash', '-n', temp_file.name], capture_output=True, text=True)
+                except FileNotFoundError:
+                    return ResUtil.failed(ScriptCons.CHECK_SCRIPT_SYNTAX_TOOL_MISSING_TIPS)
+                except OSError:
+                    return ResUtil.failed(ScriptCons.CHECK_SCRIPT_SYNTAX_TOOL_RUN_TIPS)
                 if check_script_result.returncode:
                     return ResUtil.failed(check_script_result.stderr)
 
