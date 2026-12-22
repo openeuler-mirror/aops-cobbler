@@ -72,6 +72,15 @@ class TestConfig(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 self.load_config(f"[host]\nenable_install_log_check={raw}\n", default_config)
 
+    def test_install_log_view_requires_a_boolean(self):
+        for raw in ("true", "1", "yes", "on", "false", "0", "no", "off"):
+            with self.subTest(raw=raw):
+                config = self.load_config(f"[host]\nenable_install_log_view={raw}\n")
+                self.assertIs(config.host["ENABLE_INSTALL_LOG_VIEW"], raw in ("true", "1", "yes", "on"))
+        for raw in ("", "   ", "2", "-1", "invalid"):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                self.load_config(f"[host]\nenable_install_log_view={raw}\n", default_config)
+
     def test_optional_empty_values_keep_defaults(self):
         config = self.load_config("[host]\ngateway=\n[crypto]\nkey=\n", default_config)
         self.assertEqual(config.host["GATEWAY"], default_config.host["GATEWAY"])

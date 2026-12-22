@@ -579,7 +579,7 @@ class TestCheckInstallationStatus(unittest.TestCase):
             self._scan([host], ENABLE_INSTALL_LOG_CHECK=True, OS_INSTALL_LOG_DIR=log_dir)
 
         self.lifecycle.finish.assert_called_once_with(
-            "1", "round-1", succeeded=False, expected_started_at=host.installation_started_at)
+            "1", "round-1", succeeded=False, expected_started_at=host.installation_started_at, reason="log_stall_timeout")
         self.logger.warning.assert_called_once()
         self.assertEqual(self.logger.warning.call_args.args[3], "log_stall_timeout")
 
@@ -590,7 +590,7 @@ class TestCheckInstallationStatus(unittest.TestCase):
             self._scan([host], ENABLE_INSTALL_LOG_CHECK=True)
         check.assert_not_called()
         self.lifecycle.finish.assert_called_once_with(
-            "1", "round-1", succeeded=False, expected_started_at=started_at)
+            "1", "round-1", succeeded=False, expected_started_at=started_at, reason="total_timeout")
 
     def test_logs_error_and_skips_legacy_host_without_installation_round(self):
         legacy_host = self._make_host(round_id=None)
@@ -599,7 +599,7 @@ class TestCheckInstallationStatus(unittest.TestCase):
         self.logger.error.assert_called_once_with(
             "Legacy installation requires manual cleanup: %s", "1")
         self.lifecycle.finish.assert_called_once_with(
-            "2", "round-2", succeeded=False, expected_started_at=normal_host.installation_started_at)
+            "2", "round-2", succeeded=False, expected_started_at=normal_host.installation_started_at, reason="total_timeout")
 
     def test_ignores_installation_conflict_and_continues(self):
         host_1 = self._make_host()
@@ -607,8 +607,8 @@ class TestCheckInstallationStatus(unittest.TestCase):
         self._scan([host_1, host_2], OS_INSTALLED_TIME=5,
                    finish_results=[InstallationConflict("new round started"), True])
         self.assertEqual(self.lifecycle.finish.call_args_list, [
-            call("1", "round-1", succeeded=False, expected_started_at=host_1.installation_started_at),
-            call("2", "round-2", succeeded=False, expected_started_at=host_2.installation_started_at),
+            call("1", "round-1", succeeded=False, expected_started_at=host_1.installation_started_at, reason="total_timeout"),
+            call("2", "round-2", succeeded=False, expected_started_at=host_2.installation_started_at, reason="total_timeout"),
         ])
         self.logger.warning.assert_called_once()
 
@@ -619,7 +619,7 @@ class TestCheckInstallationStatus(unittest.TestCase):
         self._scan([missing_system, missing_time, valid], OS_INSTALLED_TIME=5)
         self.assertEqual(self.logger.error.call_count, 2)
         self.lifecycle.finish.assert_called_once_with(
-            "3", "round-3", succeeded=False, expected_started_at=valid.installation_started_at)
+            "3", "round-3", succeeded=False, expected_started_at=valid.installation_started_at, reason="total_timeout")
 
     def test_database_failure_rolls_back_and_continues(self):
         valid = self._make_host(host_id="2", round_id="round-2")
@@ -628,7 +628,7 @@ class TestCheckInstallationStatus(unittest.TestCase):
         self.host_proxy.session.rollback.assert_called_once()
         self.logger.exception.assert_called_once()
         self.lifecycle.finish.assert_called_with(
-            "2", "round-2", succeeded=False, expected_started_at=valid.installation_started_at)
+            "2", "round-2", succeeded=False, expected_started_at=valid.installation_started_at, reason="total_timeout")
         self.logger.warning.assert_called_once()
         self.assertEqual(self.logger.warning.call_args.args[1], "2")
 
@@ -647,7 +647,7 @@ class TestCheckInstallationStatus(unittest.TestCase):
             self._scan([preparing, abandoned], ENABLE_INSTALL_LOG_CHECK=True)
         check.assert_not_called()
         self.lifecycle.finish.assert_called_once_with(
-            "2", "round-2", succeeded=False, expected_started_at=None)
+            "2", "round-2", succeeded=False, expected_started_at=None, reason="total_timeout")
 
     def test_reinstall_ignores_stale_log_until_startup_deadline(self):
         host = self._make_host()
@@ -677,7 +677,7 @@ class TestCheckInstallationStatus(unittest.TestCase):
         self.assertIn("Cannot probe", self.logger.warning.call_args_list[0].args[0])
         self.assertEqual(self.logger.warning.call_args_list[1].args[3], "log_stall_timeout")
         self.lifecycle.finish.assert_called_once_with(
-            "2", "round-2", succeeded=False, expected_started_at=second.installation_started_at)
+            "2", "round-2", succeeded=False, expected_started_at=second.installation_started_at, reason="log_stall_timeout")
 
     def test_directory_disappearing_during_scan_warns_once(self):
         with tempfile.TemporaryDirectory() as directory:

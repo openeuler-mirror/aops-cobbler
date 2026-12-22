@@ -24,7 +24,7 @@ from sqlalchemy import and_, asc, exists, func, or_
 from sqlalchemy.exc import SQLAlchemyError
 
 from cobbled.database.proxy import MysqlProxy
-from cobbled.database.table import RawHost, InstallationCleanup
+from cobbled.database.table import RawHost, InstallationCleanup, InstallationEvent
 from cobbled.log.log import LOGGER
 from cobbled.util.aes_util import AesUtil
 from cobbled.util.validate_util import HostChecker, is_empty_query_filter
@@ -443,6 +443,8 @@ class HostProxy(MysqlProxy):
                 return False
             self.session.query(InstallationCleanup).filter(
                 InstallationCleanup.host_id.in_(host_list)).delete(synchronize_session=False)
+            self.session.query(InstallationEvent).filter(
+                InstallationEvent.host_id.in_(host_list)).delete(synchronize_session=False)
             self.session.query(RawHost).filter(RawHost.host_id.in_(host_list)).delete(synchronize_session=False)
             self.session.commit()
             return True

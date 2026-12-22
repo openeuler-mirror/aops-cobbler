@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS `raw_host`  (
   `update_time` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `installation_round` varchar(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL,
   `installation_started_at` DATETIME NULL,
+  `installation_log_basename` varchar(128) NULL,
+  `installation_log_start_offset` BIGINT NULL,
+  `installation_log_file_id` varchar(64) NULL,
   `installation_system` varchar(160) NULL,
   `status` int(11) Not NULL DEFAULT 0,
   PRIMARY KEY (`host_id`) USING BTREE,
@@ -30,4 +33,17 @@ CREATE TABLE IF NOT EXISTS installation_cleanup (
   last_error varchar(512) NULL,
   PRIMARY KEY (host_id),
   KEY cleanup_due (state, next_attempt_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `installation_event` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `host_id` varchar(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  `round_id` varchar(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  `stage` varchar(32) NOT NULL,
+  `status` varchar(16) NOT NULL,
+  `message` varchar(512) NULL DEFAULT NULL,
+  `created_at` DATETIME NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_install_event_stage` (`host_id`, `round_id`, `stage`),
+  KEY `idx_install_event_host_round` (`host_id`, `round_id`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

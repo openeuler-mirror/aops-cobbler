@@ -58,7 +58,7 @@ python -m pip install -r requirements.txt
 mysql -h 127.0.0.1 -P 3306 -u root -p < database/aops-cobbler.sql
 ```
 
-脚本会创建并切换到 `aops` 数据库，新建 `raw_host` 和 `installation_cleanup` 两张表。如果改用其他库名，同步修改 SQL 脚本和配置里的 `database_name`。随后给应用账号授予这两张表的读写权限，并把连接信息写入 `[mysql]`。
+脚本会创建并切换到 `aops` 数据库，新建 `raw_host`、`installation_cleanup` 和 `installation_event` 三张表。如果改用其他库名，同步修改 SQL 脚本和配置里的 `database_name`。随后给应用账号授予这三张表的读写权限，并把连接信息写入 `[mysql]`。
 
 ### 3. 修改本地配置
 
@@ -219,12 +219,102 @@ sudo yum remove -y aops-cobbler
 | `[host] scheduler_interval_time / os_installed_time` | `5` / `30` | 定时检查间隔（1 至 59 分钟）和装机总超时（至少 1 分钟）。 |
 | `[host] rpm_search_timeout` | `30` | 单次 `yum search` 超时时间（秒），启动会校验范围为 1 到 30；`install_rpm` 最多 10 个包、总长不超过 256 字符。 |
 | `[host] os_install_log_dir` | `/var/log/osinstall/` | 装机日志目录，配合装机日志接收服务配置。 |
+| `[host] enable_install_log_view` | `false` | 开启实时日志查看，独立于日志超时检查。修改后重启服务。 |
 | `[host] enable_install_log_check` | `false` | 默认仅检查装机总超时。已配置外部日志接收服务且日志目录可读时，可设为 `true` 并重启服务，启用日志检查。 |
 | `[host] install_log_startup_timeout` | `300` | 重启装机后等待本轮首条日志的宽限时间（秒，至少 1）。宽限期内不检查日志。 |
 | `[host] install_log_stall_timeout` | `120` | 宽限期结束后，若本轮日志停止更新超过此时长（秒，至少 1），调度器判定装机超时。 |
 | `[uwsgi]` | 见模板 | RPM/systemd 启动时由启动脚本读取并生成 uWSGI 配置；本地 `python -m cobbled.manage` 不使用 uWSGI。 |
 
 > 从旧版本升级或轮转 AES key 时，直接改 key 会导致存量 `bmc_passwd` 无法解密。先停止服务并按 [crypto-key.md](./docs/crypto-key.md) 生成 `/root/aops-aes-key.new`，再执行 `python3 -m cobbled.tools.reencrypt_bmc_passwords --new-key-file /root/aops-aes-key.new` 迁移；旧 key 不是当前生效 key 时追加 `--old-key-file /root/aops-old-aes-key`。迁移成功后必须把新 key 写入 `[crypto] key`（或服务环境变量 `AOPS_AES_KEY`）再启动服务，否则服务会使用旧 key/无 key 并导致解密失败。若使用 `--skip-invalid`：非 dry-run 返回退出码 `3` 才表示已提交部分迁移，已迁移行已使用新 key，必须立即写入新 key 并启动服务，同时保留旧 key 处理被跳过的主机；`--dry-run` 返回退出码 `4` 只表示预演会发现被跳过的主机，未写入任何数据，不能据此认为已迁移。
+
+### 装机进度与实时日志
+
+存量环境升级前请执行 `database/migrations/004-installation-progress-events.sql`。在主机列表点击**详情 → 装机进度与日志**，装机中的主机默认打开此页。关闭实时日志仍可查看阶段时间线和下载已有日志压缩包。页面保留最近 5000 行，上滚可暂停自动滚动，搜索和清空仅作用于本地显示。
+
+以下示例适用于隔离装机网段，生产使用前请结合实际 ISO 验证协议、端口及 HOSTNAME。在 openEuler 接收端安装 rsyslog 并创建目录。示例假设服务运行组为 root，使用专用组时请同步调整目录、文件和轮转配置的组权限。
+
+```bash
+dnf install -y rsyslog
+mkdir -p /var/log/osinstall
+chmod 750 /var/log/osinstall
+```
+
+新建 `/etc/rsyslog.d/aops-cobbler.conf`，将来源 IP 前缀替换为实际装机网段。分文件依据是报文中的 HOSTNAME，同网段不可信主机可能伪造该字段。
+
+```text
+module(load="imtcp")
+
+template(name="AopsOsInstallLog" type="string" string="/var/log/osinstall/%HOSTNAME:::secpath-replace%.log")
+
+ruleset(name="aops_osinstall") {
+	if ($fromhost-ip startswith '172.30.240.') then {
+		action(
+			type="omfile"
+			dynaFile="AopsOsInstallLog"
+			dirCreateMode="0750"
+			fileCreateMode="0640"
+			createDirs="on"
+		)
+		stop
+	}
+}
+
+input(type="imtcp" port="514" ruleset="aops_osinstall")
+```
+
+仅对装机子网放行 TCP 514，替换示例网段并重启 rsyslog。
+
+```bash
+firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="172.30.240.0/24" port protocol="tcp" port="514" accept'
+firewall-cmd --reload
+systemctl enable --now rsyslog
+systemctl restart rsyslog
+```
+
+在 `/etc/logrotate.d/aops-cobbler-osinstall` 使用 `create` 轮转，使 inode 变化，便于识别文件替换。
+
+```text
+/var/log/osinstall/*.log {
+	weekly
+	rotate 4
+	maxsize 50M
+	missingok
+	notifempty
+	compress
+	create 0640 root root
+	sharedscripts
+	postrotate
+		/usr/bin/systemctl kill -s HUP rsyslog.service >/dev/null 2>&1 || true
+	endscript
+}
+```
+
+修改 `/etc/aops/aops-cobbler.ini` 并重启服务。
+
+```ini
+[host]
+os_install_log_dir = /var/log/osinstall/
+enable_install_log_view = true
+```
+
+```bash
+systemctl restart aops-cobbler
+```
+
+容器部署时在宿主机运行 rsyslog，在 `container/docker-compose.yml` 对应服务下加入只读挂载，在容器配置中启用相同选项并重建容器。
+
+```yaml
+    volumes:
+      - /var/log/osinstall:/var/log/osinstall:ro
+```
+
+从装机子网内的主机发送测试消息，将示例 IP 替换为接收端地址。
+
+```bash
+logger -n 172.30.240.2 -P 514 -T -t anaconda "aops-cobbler rsyslog test"
+```
+
+在接收端运行 `ls -la /var/log/osinstall/`，检查发送主机对应文件中是否有测试消息。再执行一次真实 PXE 装机，确认 Anaconda 日志实时写入 `<host_name>-<host_id>.log`。
 
 ### 常用文件路径
 
@@ -238,7 +328,7 @@ sudo yum remove -y aops-cobbler
 ## 常见问题排查
 
 - 模块导入失败，或 systemd 报找不到 `cobbled`：确认运行环境的 Python 与安装依赖的环境一致。systemd 启动脚本 `/usr/bin/aops-cobbler` 只在 `/usr/lib/python*/site-packages` 下查找 `cobbled`，装在其他路径会导致启动失败。
-- 数据库连接或查询失败：核对地址、账号、`engine_format` 转义、库名，并确认 `raw_host` 和 `installation_cleanup` 两张表已创建。
+- 数据库连接或查询失败：核对地址、账号、`engine_format` 转义、库名，并确认 `raw_host`、`installation_cleanup` 和 `installation_event` 三张表已创建。
 - 目录权限、ISO 挂载或 PXE 写入失败：检查服务用户对上传/脚本/日志/HTTP 目录及 `/var/lib/tftpboot/pxelinux.cfg` 的写权限、磁盘空间，以及容器特权与挂载权限。
 - Cobbler 导入失败：检查 API 凭据，并确认 Cobbler 能读取本服务传入的 `/mnt/` 挂载路径。
 

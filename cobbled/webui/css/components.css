@@ -383,3 +383,91 @@ tbody tr.is-focused, tbody tr[aria-selected="true"] { background: var(--surface-
     .field-row { grid-template-columns: minmax(0, 1fr); }
     .file-list { border-right: 0; border-bottom: 1px solid var(--border); }
 }
+
+.detail-tabs {
+    display: flex;
+    gap: 20px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 18px;
+}
+.detail-tabs button {
+    padding: 10px 0;
+    color: var(--text-muted);
+    background: transparent;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    cursor: pointer;
+}
+.detail-tabs button[aria-pressed="true"] {
+    border-color: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 600;
+}
+.install-stages {
+    list-style: none;
+    margin: 16px 0;
+    padding: 0;
+}
+.install-stages li {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    gap: 10px;
+    padding-bottom: 12px;
+    position: relative;
+    overflow-wrap: anywhere;
+}
+.install-stages li:not(:last-child)::before {
+    content: "";
+    position: absolute;
+    left: 8px;
+    top: 18px;
+    bottom: 0;
+    border-left: 1px solid var(--border);
+}
+.install-stages span {
+    display: grid;
+    place-items: center;
+    height: 18px;
+    border-radius: 50%;
+    border: 1px solid var(--border-strong);
+    font-size: var(--text-sm);
+    line-height: 1;
+}
+.install-stages .is-done span {
+    color: var(--surface);
+    background: var(--st-ok-fg);
+    border-color: var(--st-ok-fg);
+}
+.install-stages .is-active { color: var(--accent-ink); font-weight: 600; }
+.install-stages .is-active span { background: var(--accent-tint); border-color: var(--accent); }
+.install-stages .is-skipped, .install-stages .is-pending, .install-stages time { color: var(--text-muted); }
+.install-stages small { display: block; }
+.install-stages time { font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.install-stages .is-failed { color: var(--st-err-fg); }
+.install-stages .is-failed span { background: var(--st-err-bg); border-color: currentColor; }
+.install-message, .install-warning, .install-trim {
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    color: var(--text-muted);
+    background: var(--surface-hover);
+    overflow-wrap: anywhere;
+    line-height: 1.6;
+}
+.install-message:empty { display: none; }
+.install-message.is-error, .install-warning { background: var(--st-err-bg); color: var(--st-err-fg); }
+.install-trim { background: var(--st-warn-bg); color: var(--st-warn-fg); }
+.install-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.install-search { flex: 1 1 100%; min-width: 0; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.install-lines {
+    height: min(38vh, 420px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font: var(--text-sm)/1.6 var(--font-mono);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--code-bg);
+    padding: 10px;
+}
+.install-lines > div { min-height: 1.6em; }

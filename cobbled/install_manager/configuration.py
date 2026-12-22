@@ -71,7 +71,7 @@ class CobblerInstallationConfiguration:
             if not self._remote.sync(self._token):
                 raise RuntimeError(InstallCons.COBBLER_SYNC_TIPS)
 
-    def prepare_host(self, *, system_name, host_name, round_id, host_mac, host_ip, bmc_ip):
+    def prepare_host(self, *, system_name, host_name, round_id, host_mac, host_ip, bmc_ip, on_stage=None):
         """准备单轮配置并同步 DHCP；调用方负责持有该主机的轮次锁。"""
         with _operation("创建 Cobbler 配置"):
             system_id = self._remote.new_system(self._token)
@@ -94,9 +94,13 @@ class CobblerInstallationConfiguration:
         with _operation("保存 Cobbler 配置"):
             if not self._remote.save_system(system_id, self._token):
                 raise RuntimeError(InstallCons.COBBLER_SYSTEM_TIPS)
+        if on_stage:
+            on_stage("cobbler_system_created", "done")
         with _operation("同步 DHCP"):
             if not self._remote.sync_dhcp(self._token):
                 raise RuntimeError(InstallCons.COBBLER_SYSTEM_TIPS)
+        if on_stage:
+            on_stage("dhcp_synced", "done")
 
     @staticmethod
     def clean_system(connect_cobbler, system_name):

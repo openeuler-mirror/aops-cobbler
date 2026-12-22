@@ -19,7 +19,7 @@ Description: mysql tables
 
 from sqlalchemy import Column, Index, UniqueConstraint
 from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.sql.sqltypes import DateTime, Integer, String
+from sqlalchemy.sql.sqltypes import BigInteger, DateTime, Integer, String
 import uuid
 Base = declarative_base()
 
@@ -63,6 +63,9 @@ class RawHost(Base, MyBase):  # pylint: disable=R0903
     host_mac = Column(String(18), nullable=False)
     installation_round = Column(String(36), nullable=True)
     installation_started_at = Column(DateTime, nullable=True)
+    installation_log_basename = Column(String(128), nullable=True)
+    installation_log_start_offset = Column(BigInteger, nullable=True)
+    installation_log_file_id = Column(String(64), nullable=True)
     installation_system = Column(String(160), nullable=True)
     created_time = Column(DateTime, nullable=True)
     update_time = Column(DateTime, nullable=True)
@@ -81,3 +84,22 @@ class InstallationCleanup(Base):
     failures = Column(Integer, nullable=False, default=0)
     next_attempt_at = Column(DateTime, nullable=True)
     last_error = Column(String(512), nullable=True)
+
+
+class InstallationEvent(Base):
+    """每轮每个阶段只保留一个结果。"""
+
+    __tablename__ = "installation_event"
+    __table_args__ = (
+        UniqueConstraint("host_id", "round_id", "stage", name="uq_install_event_stage"),
+        Index("idx_install_event_host_round", "host_id", "round_id", "id"),
+        {"mysql_charset": "utf8mb4", "sqlite_autoincrement": True},
+    )
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    host_id = Column(String(36).with_variant(String(36, collation="utf8mb4_bin"), "mysql"), nullable=False)
+    round_id = Column(String(36).with_variant(String(36, collation="utf8mb4_bin"), "mysql"), nullable=False)
+    stage = Column(String(32), nullable=False)
+    status = Column(String(16), nullable=False)
+    message = Column(String(512), nullable=True)
+    created_at = Column(DateTime, nullable=False)

@@ -6,11 +6,15 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
+from cobbled.conf import configuration
 from cobbled.conf.constant import HostCons, InstallCons
-from cobbled.database.table import InstallationCleanup, RawHost
+from cobbled.database.table import InstallationCleanup, InstallationEvent, RawHost
 from cobbled.install_manager.configuration import (
     CobblerInstallationConfiguration,
     InstallationConfigurationError,
+)
+from cobbled.install_manager.progress import (
+    FAILURE_MESSAGES, StageEvent, sample_install_log_baseline, upsert_installation_event,
 )
 from cobbled.log.log import LOGGER
 
@@ -38,7 +42,11 @@ class InstallationLifecycle:
         return (self.session.query(InstallationCleanup).filter_by(host_id=host_id)
                 .populate_existing().with_for_update().one_or_none())
 
-    def begin(self, host_id):
+    def record(self, host_id, round_id, stage, status="done", message=""):
+        event = StageEvent(stage, status, self.clock(), message)
+        upsert_installation_event(self.session, host_id, round_id, event)
+
+    def begin(self, host_id, *, check_bmc_connection=None):
         """在产生该主机的远端副作用前，持久化并独占一个安装轮次。"""
         try:
             host = self._host(host_id)
@@ -56,6 +64,17 @@ class InstallationLifecycle:
             host.status = 3
             if task is not None:
                 self.session.delete(task)
+            host.installation_log_basename = f"{host.host_name}-{host.host_id}"
+            host.installation_log_start_offset = None
+            host.installation_log_file_id = None
+            self.session.query(InstallationEvent).filter_by(host_id=host_id).delete()
+            self.record(host_id, round_id, "params_validated")
+            if check_bmc_connection is None:
+                check_bmc_connection = configuration.host.get("CHECK_BMC_CONNECTION", 1)
+            if check_bmc_connection:
+                self.record(host_id, round_id, "bmc_connected")
+            else:
+                self.record(host_id, round_id, "bmc_connected", "skipped", "已关闭 BMC 连通性检查")
             system_name = host.installation_system
             self.session.commit()
             return round_id, system_name
@@ -131,18 +150,24 @@ class InstallationLifecycle:
                 except Exception:
                     LOGGER.warning("Failed to release MySQL lock for host_ip %s", host_ip)
 
-    def prepare_start(self, host_id, round_id, host_ip):
+    def prepare_start(self, host_id, round_id, host_ip, *, log_dir=None):
         # 必须在重启前提交；随后 active 再次检查状态并与收尾互斥。
         with self._host_ip_lock(host_ip):
             with self.active(host_id, round_id) as host:
                 if self._host_ip_occupied(host_ip, host_id):
                     raise InstallationConflict(InstallCons.HOST_IP_OCCUPIED_TIPS)
                 host.host_ip = host_ip
+                if log_dir is None:
+                    log_dir = configuration.host.get("OS_INSTALL_LOG_DIR")
+                basename = host.installation_log_basename or f"{host.host_name}-{host.host_id}"
+                offset, token = sample_install_log_baseline(log_dir, basename)
+                host.installation_log_start_offset = offset
+                host.installation_log_file_id = token
                 host.installation_started_at = self.clock()
 
     def finish(self, host_id, round_id, *, succeeded, host_ip=None,
                expected_started_at=_UNSET, verify_source=False,
-               restore_host_ip=_UNSET):
+               restore_host_ip=_UNSET, reason=None, failed_stage=None, recorded_events=None):
         """同事务提交结果和清理任务，返回主机状态是否改变。"""
         lock_ip = (
             restore_host_ip
@@ -185,7 +210,16 @@ class InstallationLifecycle:
                         host_id=host_id, round_id=round_id,
                         system_name=host.installation_system, state="pending",
                         failures=0, next_attempt_at=self.clock()))
+                for event in recorded_events or ():
+                    upsert_installation_event(self.session, host_id, round_id, event)
                 status_changed = host.status != previous_status
+                if succeeded:
+                    self.record(host_id, round_id, "install_finished")
+                elif status_changed:
+                    message = FAILURE_MESSAGES.get(reason, "装机失败")
+                    if failed_stage:
+                        self.record(host_id, round_id, failed_stage, "failed", message)
+                    self.record(host_id, round_id, "install_finished", "failed", message)
                 self.session.commit()
                 return status_changed
             except Exception:
@@ -230,6 +264,8 @@ class InstallationLifecycle:
                     failures=0,
                     next_attempt_at=self.clock() + timedelta(seconds=60),
                 ))
+            self.record(host_id, host.installation_round, "install_finished", "failed",
+                        FAILURE_MESSAGES["cancel"])
             snapshot = {
                 "host_id": host.host_id,
                 "host_name": host.host_name,
@@ -302,6 +338,7 @@ class InstallationLifecycle:
                 result = ("pending", task.last_error)
             else:
                 task.state = "done"
+                self.record(host_id, task.round_id, "cleanup_completed")
                 task.next_attempt_at = None
                 task.last_error = None
                 result = ("done", None)
@@ -342,6 +379,7 @@ class InstallationLifecycle:
                                host_id, task.round_id, error.error_type)
             else:
                 task.state = "done"
+                self.record(host_id, task.round_id, "cleanup_completed")
                 task.next_attempt_at = None
                 task.last_error = None
             self.session.commit()

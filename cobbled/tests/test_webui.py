@@ -72,6 +72,19 @@ class TestWebUI(unittest.TestCase):
                     self.assert_webui_response(response)
                     self.assertEqual(response.get_data(as_text=True), content)
 
+    def test_install_progress_assets(self):
+        assets = {
+            "js/api.js": ("queryInstallProgress", "queryInstallLog"),
+            "js/views/hosts.js": ("hostDetailBasic", "hostDetailProgress", "../install_progress.js"),
+            "js/install_progress.js": ("createInstallProgress", "visibilitychange", "等待完成回调"),
+            "css/components.css": (".detail-tabs", ".install-stages", ".install-lines"),
+        }
+        for name, markers in assets.items():
+            with self.subTest(name=name), self.client.get("/webui/" + name) as response:
+                self.assert_webui_response(response)
+                for marker in markers:
+                    self.assertIn(marker, response.get_data(as_text=True))
+
     def test_missing_asset(self):
         with self.client.get("/webui/js/missing.js") as response:
             self.assertEqual(response.status_code, 404)
@@ -117,6 +130,7 @@ class TestWebUI(unittest.TestCase):
             "css/components.css",
             "js/main.js",
             "js/api.js",
+            "js/install_progress.js",
             "js/validators.js",
             "js/state.js",
             "js/ui.js",

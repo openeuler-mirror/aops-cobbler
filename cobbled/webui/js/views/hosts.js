@@ -1,3 +1,4 @@
+import { createInstallProgress } from "../install_progress.js";
 import {
     addHost, autoInstall, batchAddHost, cancelInstall, deleteHost, downloadLogFile, getHostTemplateFile,
     controlPower, queryPowerStatus, queryHosts, queryISO, queryKickstart, queryScript, stripSuffix, updateHost,
@@ -23,6 +24,13 @@ const byId = id => document.getElementById(id);
 const display = value => escapeHtml(value == null || value === "" ? "—" : value);
 const lockHint = "装机或清理尚未结束，暂不能装机、编辑或删除。";
 let refreshDetail = null;
+let progress = null;
+
+function disposeDetail() {
+    progress?.destroy();
+    progress = null;
+    refreshDetail = null;
+}
 
 function options(meta) {
     return Object.entries(meta).map(([value, { label }]) =>
@@ -310,7 +318,7 @@ export async function render(ctx) {
 
 export function unmount() {
     hosts.requestSeq++;
-    refreshDetail = null;
+    disposeDetail();
     hosts.selectedIds.clear();
     hosts.items = [];
 }
@@ -463,10 +471,33 @@ function detailMarkup(host) {
 
 function openDetail(ctx, host) {
     openDrawer({
-        title: "主机详情", body: '<div id="hostDetail"></div>',
-        onClose: () => { refreshDetail = null; },
+        title: "主机详情",
+        body: `<div class="detail-tabs">
+                <button id="basicTab" aria-controls="hostDetailBasic">基本信息</button>
+                <button id="progressTab" aria-controls="hostDetailProgress">装机进度与日志</button>
+            </div>
+            <section id="hostDetailBasic"><div id="hostDetail"></div></section>
+            <section id="hostDetailProgress" hidden></section>`,
+        onClose: disposeDetail,
     });
     const detail = byId("hostDetail");
+    const basic = byId("hostDetailBasic");
+    const panel = byId("hostDetailProgress");
+    const basicTab = byId("basicTab");
+    const progressTab = byId("progressTab");
+    function selectTab(showProgress) {
+        basic.hidden = showProgress;
+        panel.hidden = !showProgress;
+        basicTab.ariaPressed = String(!showProgress);
+        progressTab.ariaPressed = String(showProgress);
+        if (showProgress && !progress) {
+            progress = createInstallProgress(panel, host.host_id, () => downloadLog(host));
+        }
+        progress?.setActive(showProgress);
+    }
+    basicTab.onclick = () => selectTab(false);
+    progressTab.onclick = () => selectTab(true);
+    selectTab(host.status === 3);
     let previous = detailMarkup(host);
     detail.innerHTML = previous;
     refreshDetail = () => {
