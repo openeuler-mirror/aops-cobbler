@@ -228,7 +228,7 @@ class InstallationLifecycle:
                     system_name=host.installation_system,
                     state="pending",
                     failures=0,
-                    next_attempt_at=self.clock(),
+                    next_attempt_at=self.clock() + timedelta(seconds=60),
                 ))
             snapshot = {
                 "host_id": host.host_id,
@@ -244,6 +244,17 @@ class InstallationLifecycle:
         except Exception:
             self.session.rollback()
             raise
+
+    @contextmanager
+    def cancel_power_guard(self, host_id, round_id):
+        """仅在原轮次仍处于取消待清理状态时允许下发电源命令。"""
+        try:
+            host = self._host(host_id)
+            task = self._cleanup(host_id)
+            yield (host is not None and host.installation_round == round_id and host.status == 4
+                   and task is not None and task.round_id == round_id and task.state == "pending")
+        finally:
+            self.session.rollback()
 
     def clean_host(self, host_id, connect_cobbler):
         """立即尝试清理单台主机的远端 Cobbler 配置，不在远端 RPC 期间持有数据库行锁。

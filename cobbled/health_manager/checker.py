@@ -25,6 +25,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from cobbled.conf import configuration
 from cobbled.conf.constant import HealthCons
 from cobbled.log.log import LOGGER
+from cobbled.power_manager.ipmi import parse_bmc_power_mode
 from cobbled.server.remote import RemoteServer
 
 
@@ -161,11 +162,19 @@ class HealthChecker:
             return self._cobbler_factory()
         return RemoteServer(timeout=self._cobbler_timeout).get_remote_server()
 
+    def _power_mode(self):
+        host = getattr(self._get_config(), "host", None) or {}
+        mode, valid = parse_bmc_power_mode(host.get("BMC_POWER_MODE", "control"))
+        if not valid:
+            LOGGER.error("Invalid bmc_power_mode configuration")
+        return mode
+
     def check_live(self) -> dict:
         """Return lightweight process liveness status without external I/O."""
         return {
             "status": "ok",
             "mode": "live",
+            "bmc_power_mode": self._power_mode(),
             "timestamp": _utc_now_iso(),
             "cached": False,
             "checks": {},
@@ -204,6 +213,7 @@ class HealthChecker:
                 return {
                     "status": "degraded",
                     "mode": "full",
+                    "bmc_power_mode": self._power_mode(),
                     "timestamp": _utc_now_iso(),
                     "cached": False,
                     "reason": "health_check_timeout",
@@ -237,6 +247,7 @@ class HealthChecker:
         return {
             "status": overall_status,
             "mode": "full",
+            "bmc_power_mode": self._power_mode(),
             "timestamp": _utc_now_iso(),
             "checks": checks,
         }

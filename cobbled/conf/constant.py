@@ -26,7 +26,21 @@ class ConfigCons:
     MANAGER_CONFIG_PATH = os.path.join(BASE_CONFIG_PATH, 'aops-cobbler.ini')
 
 
+class PowerCons:
+    VALID_MODES = ("off", "query", "control")
+    VALID_ACTIONS = ("power_on", "power_soft", "power_off", "power_reset")
+    MAX_BATCH_SIZE = 10
+    SINGLE_CALL_TIMEOUT = 5.0
+    BATCH_BUDGET_SECONDS = 30.0
+    MIN_WRITE_BUDGET_SECONDS = 5.0
+    MAX_CONCURRENCY = 2
+    CANCEL_IPMI_TIMEOUT = 15
+
+
 class RouteCons:
+    QUERY_POWER_STATUS = "/cobbler/queryPowerStatus"
+    CONTROL_POWER = "/cobbler/controlPower"
+
     # cobbler route
     UPLOAD_ISO = "/cobbler/uploadISO"
     QUERY_ISO = "/cobbler/queryISO"

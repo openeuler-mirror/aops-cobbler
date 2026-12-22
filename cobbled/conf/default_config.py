@@ -70,6 +70,7 @@ mysql = {
 
 host = {
   "CHECK_BMC_CONNECTION": 1,
+  "BMC_POWER_MODE": "control",
   "SCHEDULER_INTERVAL_TIME": 5,
   "OS_INSTALLED_TIME": 30,
   "RPM_SEARCH_TIMEOUT": 30,

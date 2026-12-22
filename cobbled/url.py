@@ -23,6 +23,7 @@ from cobbled.iso_manager import view as iso_view
 from cobbled.host_manager import view as host_view
 from cobbled.script_manager import view as script_view
 from cobbled.health_manager import view as health_view
+from cobbled.power_manager import view as power_view
 from cobbled.conf.constant import RouteCons
 
 URLS = []
@@ -58,6 +59,10 @@ SPECIFIC_URLS = {
             (script_view.QueryScript, RouteCons.QUERY_SCRIPT),
             (script_view.DeleteScript, RouteCons.DELETE_SCRIPT),
         ],
+    "POWER_URLS": [
+        (power_view.QueryPowerStatus, RouteCons.QUERY_POWER_STATUS),
+        (power_view.ControlPower, RouteCons.CONTROL_POWER),
+    ],
     "HEALTH_URLS": [
         (health_view.HealthCheck, RouteCons.HEALTH),
     ],

@@ -32,6 +32,10 @@ class TestUrlModule(unittest.TestCase):
         self.assertIn("HOST_URLS", SPECIFIC_URLS)
         self.assertIn("SCRIPT_URLS", SPECIFIC_URLS)
         self.assertIn("HEALTH_URLS", SPECIFIC_URLS)
+        self.assertEqual([(view.__name__, path) for view, path in SPECIFIC_URLS["POWER_URLS"]], [
+            ("QueryPowerStatus", "/cobbler/queryPowerStatus"),
+            ("ControlPower", "/cobbler/controlPower"),
+        ])
 
     def test_iso_urls_count(self):
         """Test ISO_URLS has 3 entries."""

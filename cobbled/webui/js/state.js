@@ -61,6 +61,7 @@ export const appState = {
         totalPage: 0,
         filters: { keyword: "", status: [], cleanup_state: [] },
         selectedIds: new Set(),
+        powerCache: new Map(),
         requestSeq: 0,
         writing: false,
     },
@@ -69,3 +70,47 @@ export const appState = {
     scripts: { items: [], keyword: "", selectedName: "", writing: false },
     drawer: { open: false, title: "" },
 };
+
+export const BMC_CHECK_META = {
+    passed: { label: "检测通过", tone: "ok" },
+    failed: { label: "检测失败", tone: "err" },
+    unknown: { label: "状态未知", tone: "idle" },
+};
+
+export const POWER_STATE_META = {
+    on: { label: "已开机", tone: "ok" },
+    off: { label: "已关机", tone: "idle" },
+    unknown: { label: "未知", tone: "warn" },
+};
+
+export const POWER_ACTION_META = {
+    power_on: { label: "开机", danger: false },
+    power_soft: { label: "正常关机", danger: false },
+    power_off: { label: "强制关机", danger: true },
+    power_reset: { label: "强制重启", danger: true },
+};
+
+export const POWER_RESULT_META = {
+    succeed: { label: "成功", tone: "ok" },
+    accepted: { label: "已受理", tone: "info" },
+    skipped: { label: "已跳过", tone: "idle" },
+    failed: { label: "失败", tone: "err" },
+    unknown: { label: "结果未知", tone: "warn" },
+};
+
+export const MAX_POWER_BATCH_SIZE = 10;
+
+export function getBmcPowerMode(state = appState) {
+    const mode = state?.health?.snapshot?.data?.bmc_power_mode;
+    return ["query", "control"].includes(mode) ? mode : "off";
+}
+
+export function isPowerControlDisabled(host, cachedPower, action) {
+    if (host.status === 3 || isCleanupActive(host)) return true;
+    if (action === "power_on") return cachedPower?.power_state === "on";
+    return ["power_soft", "power_off", "power_reset"].includes(action) && cachedPower?.power_state === "off";
+}
+
+export function clearHostPowerCache(state, hostIds) {
+    for (const id of hostIds) state.hosts.powerCache.delete(id);
+}

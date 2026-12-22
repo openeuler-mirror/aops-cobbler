@@ -8,7 +8,7 @@
 
 ### 请求体格式差异
 
-1. **`application/json`（JSON 对象）**：除下方明确标注为 `multipart/form-data` 或 `GET` 之外的 16 个 `POST` 接口均要求请求体为 JSON 对象。若请求体不是合法 JSON 对象（例如数组、纯字符串或空 body），服务直接返回 HTTP `400`：
+1. **`application/json`（JSON 对象）**：除下方明确标注为 `multipart/form-data` 或 `GET` 之外的 18 个 `POST` 接口均要求请求体为 JSON 对象。若请求体不是合法 JSON 对象（例如数组、纯字符串或空 body），服务直接返回 HTTP `400`：
    ```json
    {
      "code": 400,
@@ -25,7 +25,7 @@
 > [!IMPORTANT]
 > 本服务的响应结构随接口类型而不同，调用方不可假设所有接口都返回 `{"code", "msg", "data"}`。
 
-1. **标准 JSON 包裹格式**（绝大多数写接口、`queryHosts`、`autoInstall`、`cancelInstall`、`notify`、`health`）：
+1. **标准 JSON 包裹格式**（绝大多数写接口、`queryHosts`、`autoInstall`、`cancelInstall`、`notify`、`queryPowerStatus`、`controlPower`、`health`）：
    - HTTP 状态码与响应体中的 `code` 字段保持一致（`200` / `400` / `500` / `503`）。
    - 成功/失败结构：`{"code": <int>, "msg": "<str>"}`，部分接口附带 `"data"` 字段：`{"code": <int>, "msg": "<str>", "data": ...}`。
    - **注意**：若服务启动前置门禁（AES 密钥或 `host_id` 规范化检查）未通过，任意 API 请求都会被拦截并返回 HTTP `503`：`{"code": 503, "msg": "Service prerequisites are not satisfied."}`。
@@ -61,7 +61,7 @@
 
 | 字段 | 校验规则 | 补充说明 |
 | --- | --- | --- |
-| `host_id` / `installation_round` | 合法 UUID 字符串（`8-4-4-4-12` 十六进制格式） | 写入与操作接口（`addHost`、`batchAddHost`、`updateHost`、`deleteHost`、`autoInstall`、`cancelInstall`）会对 `host_id` 去除首尾空白并归一化为小写规范 UUID；`queryHosts` 仅对合法 UUID 归一化。`/cobbler/notify` 与 `/cobbler/cancelInstall` 的 `installation_round` 严格要求标准小写带连字符格式（`str(UUID(v)) == v`）。 |
+| `host_id` / `installation_round` | 合法 UUID 字符串（`8-4-4-4-12` 十六进制格式） | 写入与操作接口（`addHost`、`batchAddHost`、`updateHost`、`deleteHost`、`autoInstall`、`cancelInstall`、`queryPowerStatus`、`controlPower`）会对 `host_id` 去除首尾空白并归一化为小写规范 UUID；`queryHosts` 仅对合法 UUID 归一化。`/cobbler/notify` 与 `/cobbler/cancelInstall` 的 `installation_round` 严格要求标准小写带连字符格式（`str(UUID(v)) == v`）。 |
 | `host_name` | 1–63 个字符；按 `.` 分段后每段仅含 `[A-Za-z0-9-]`，且每段首尾不得为 `-` | 与数据库 `raw_host.host_name` 列宽一致。 |
 | `host_mac` | 48 位 MAC 地址，冒号 `:` 或连字符 `-` 分隔 | 入库与查重时统一转为小写。 |
 | `bmc_ip` / `host_ip` / `gateway` | 点分十进制 IPv4 地址（不含 CIDR 掩码） | — |
@@ -97,6 +97,8 @@
 | 自动装机 | `POST` | `/cobbler/cancelInstall` | `application/json` | 标准 JSON（部分成功） | 批量取消/强制终止装机中主机 |
 | 自动装机 | `POST` | `/cobbler/notify` | `application/json` | 标准 JSON | 接收装机完成/失败回调通知 |
 | 自动装机 | `POST` | `/cobbler/downloadLogFile` | `application/json` | ZIP 文件流 / JSON | 打包下载单台主机的安装日志 |
+| 电源管理 | `POST` | `/cobbler/queryPowerStatus` | `application/json` | 标准 JSON（逐机结果） | 主动探测 BMC 连通性并查询实时电源状态 |
+| 电源管理 | `POST` | `/cobbler/controlPower` | `application/json` | 标准 JSON（逐机结果） | 对整批主机执行同一 IPMI 电源控制动作 |
 | 系统运维 | `GET` | `/cobbler/health` | 无 | 标准 JSON | 服务存活检查与运行环境自检 |
 
 ---
@@ -547,7 +549,7 @@ curl -s -X POST -H "Content-Type: application/json" \
 
 #### 18. 取消/强制终止装机：`POST /cobbler/cancelInstall`
 
-主动终止处于 `status=3`（装机中）的主机安装流程。服务端先在数据库事务中将主机状态置为 `4`（安装失败，保留原有 `host_ip`）并写入待清理任务，随后立即尝试清理该主机的 Cobbler system 并同步 DHCP，最后按需在锁外尽力执行 IPMI 硬件止损。
+主动终止处于 `status=3`（装机中）的主机安装流程。服务端先在数据库事务中将主机状态置为 `4`（安装失败，保留原有 `host_ip`）并写入待清理任务（`next_attempt_at` 设为当前时间加 60 秒宽限），随后按需在主机与清理记录行锁内复核轮次与 `pending` 状态后执行可选 IPMI 硬件止损（单次 IPMI 调用超时上限 15 秒；若轮次已变化或清理已完成则跳过并在 `warning` 提示），最后无论电源动作成功与否均立即尝试清理该主机的 Cobbler system 并同步 DHCP。
 
 - **请求体**（JSON）：
   - `host_list`（array\<object\>，必填）：1–100 项，每项至少包含 `host_id`（UUID 字符串）或 `bmc_ip`（IPv4 字符串）之一；若两者同时传入，必须指向数据库中的同一主机。可选包含 `installation_round`（标准小写带连字符 UUID 字符串），用于在并发重装场景下校验当前轮次，防止误取消新轮次。
@@ -663,6 +665,7 @@ curl --fail-with-body -X POST -H "Content-Type: application/json" \
     - `ipmitool`：当 `[host] check_bmc_connection` 为 `1` 时缺失判 `unhealthy`；为 `0` 时缺失判 `degraded`。
     - `ksvalidator`：缺失判 `degraded`。
   - `scheduler`（必需）：校验当前进程内 `APScheduler` 已初始化、处于运行状态且周期任务 `id="1000"` 存在且未暂停；异常判 `unhealthy`。
+- **附加配置状态**：`live` 与 `full` 模式（含并发等待超时降级响应）均在 `data` 中返回 `bmc_power_mode`（`"off"` / `"query"` / `"control"`，配置非法时降级输出 `"off"`），供 Web 管理台联动显隐电源管理入口。
 - **响应状态码**：
   - `200`：`data.status` 为 `ok`（`Service is healthy.`）或 `degraded`（`Service is degraded.`）。
   - `503`：`data.status` 为 `unhealthy`（`Service is unhealthy.`）。
@@ -683,6 +686,7 @@ curl -s "http://127.0.0.1:8888/cobbler/health?mode=live"
   "data": {
     "status": "ok",
     "mode": "full",
+    "bmc_power_mode": "control",
     "timestamp": "2026-11-27T02:20:00Z",
     "cached": false,
     "checks": {
@@ -728,3 +732,114 @@ curl -s "http://127.0.0.1:8888/cobbler/health?mode=live"
   }
 }
 ```
+
+---
+
+### 七、电源管理（BMC / IPMI）
+
+通过 IPMI 2.0 over LAN（`ipmitool -I lanplus`）对已登记裸机执行只读连通性探测、实时电源状态查询及电源控制。受 `[host] bmc_power_mode` 开关控制（默认 `control`，仅允许 `off`、`query`、`control`，非法或留空按 `off` 拒绝并返回 HTTP `503`）。日常电源操作不修改启动设备（不执行 `chassis bootdev`）、装机轮次、业务 IP 或 Cobbler/DHCP 配置。
+
+进程内使用 `Semaphore(2)` 限制并发 BMC 批次请求，超限时直接返回 HTTP `503`。单次 IPMI 调用超时 5 秒，整批总预算 30 秒；写控制请求在启动下一台或发起控制调用前，若剩余预算不足 5 秒则停止下发并标记 `BATCH_DEADLINE`。
+
+#### 22. 查询 BMC 连通性与电源状态：`POST /cobbler/queryPowerStatus`
+
+在 `[host] bmc_power_mode` 为 `query` 或 `control` 时开放。即使 `[host] check_bmc_connection = 0`，本接口仍会实际执行 `ipmitool power status` 探测，且探测期间不持有数据库锁或连接。
+
+- **请求体**（JSON，禁止任何额外字段）：
+  - `host_list`（array\<object\>，必填）：1–10 项，每项仅允许 `host_id`（UUID 字符串，归一化后不得重复）。
+- **响应**：
+  - `200`：按请求顺序逐机返回 `data` 数组，每项含 `host_id`、`result`（`succeed` / `skipped` / `failed`）、`bmc_check`（`passed` / `failed` / `unknown`）、`power_state`（`on` / `off` / `unknown`）、`reason_code` 与 `reason`。
+  - `400`：请求结构、字段、数量或 UUID 非法，或归一化后存在重复 `host_id`。
+  - `503`：启动门禁未通过、`bmc_power_mode` 为 `off`/非法值，或并发名额已满。
+  - `500`：未预期内部错误。
+
+```bash
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"host_list":[{"host_id":"550e8400-e29b-41d4-a716-446655440000"}]}' \
+  http://127.0.0.1:8888/cobbler/queryPowerStatus
+```
+
+```json
+{
+  "code": 200,
+  "msg": "处理完成",
+  "data": [
+    {
+      "host_id": "550e8400-e29b-41d4-a716-446655440000",
+      "result": "succeed",
+      "bmc_check": "passed",
+      "power_state": "on",
+      "reason_code": null,
+      "reason": null
+    }
+  ]
+}
+```
+
+#### 23. 执行电源控制：`POST /cobbler/controlPower`
+
+仅在 `[host] bmc_power_mode` 为 `control` 时开放。逐机在独立短事务内按“先 `raw_host`、后 `installation_cleanup`”顺序执行 `SELECT ... FOR UPDATE NOWAIT`，复核装机与清理互斥并先查询当前电源状态，满足前置条件后至多下发一次控制命令。
+
+- **请求体**（JSON，禁止任何额外字段）：
+  - `host_list`（array\<object\>，必填）：1–10 项，每项仅允许 `host_id`（UUID 字符串，归一化后不得重复）。
+  - `action`（string，必填）：`power_on`（开机）、`power_soft`（ACPI 正常关机，超时不自动补发强制关机）、`power_off`（强制断电）、`power_reset`（强制硬复位）。
+- **响应**：
+  - `200`：按请求顺序逐机返回 `data` 数组，每项含 `host_id`、`result`（`accepted` / `skipped` / `failed` / `unknown`）、`power_state`（**下发前**实测状态，未查询为 `unknown`）、`reason_code` 与 `reason`。对 `failed`、`unknown` 或响应丢失情况禁止自动重放写请求，应调用 `/cobbler/queryPowerStatus` 核实。
+  - `400`：请求结构、字段、枚举或 UUID 非法，或归一化后存在重复 `host_id`。
+  - `503`：启动门禁未通过、`bmc_power_mode` 非 `control`、配置非法，或并发名额已满。
+  - `500`：未预期内部错误。
+
+```bash
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{
+    "host_list": [
+      {"host_id": "550e8400-e29b-41d4-a716-446655440000"},
+      {"host_id": "550e8400-e29b-41d4-a716-446655440001"}
+    ],
+    "action": "power_soft"
+  }' \
+  http://127.0.0.1:8888/cobbler/controlPower
+```
+
+```json
+{
+  "code": 200,
+  "msg": "处理完成",
+  "data": [
+    {
+      "host_id": "550e8400-e29b-41d4-a716-446655440000",
+      "result": "accepted",
+      "power_state": "on",
+      "reason_code": null,
+      "reason": null
+    },
+    {
+      "host_id": "550e8400-e29b-41d4-a716-446655440001",
+      "result": "skipped",
+      "power_state": "unknown",
+      "reason_code": "INSTALLING",
+      "reason": "主机正在装机"
+    }
+  ]
+}
+```
+
+#### 电源管理统一 `reason_code`
+
+| `reason_code` | `result` | 适用接口 | 说明 |
+| --- | --- | --- | --- |
+| `HOST_NOT_FOUND` | `failed` | 两者 | 主机不存在 |
+| `CREDENTIAL_ERROR` | `failed` | 两者 | `bmc_passwd` 解密失败或凭据字段无效 |
+| `TOOL_UNAVAILABLE` | `failed` | 两者 | 运行环境缺少 `ipmitool` |
+| `UNRECOGNIZED_OUTPUT` | `failed` | 两者 | 命令返回零退出码但无法识别电源状态 |
+| `QUERY_FAILED` | `failed` | 两者 | 查询超时、认证拒绝、网络不可达或其他查询失败 |
+| `INSTALLING` | `skipped` | 控制 | `raw_host.status == 3` |
+| `CLEANUP_PENDING` | `skipped` | 控制 | 存在非 `done` 的 `installation_cleanup` 记录 |
+| `BUSY` | `skipped` | 控制 | `FOR UPDATE NOWAIT` 命中 MySQL `3572` 锁冲突 |
+| `ALREADY_ON` | `skipped` | 控制 | `power_on` 前实测已开机 |
+| `ALREADY_OFF` | `skipped` | 控制 | `power_soft` / `power_off` 前实测已关机 |
+| `RESET_REQUIRES_ON` | `skipped` | 控制 | `power_reset` 前实测为关机，禁止自动改为开机 |
+| `BATCH_DEADLINE` | `skipped` | 两者 | 批次剩余预算不足 |
+| `CONTROL_REJECTED` | `failed` | 控制 | 控制命令被 BMC 拒绝或返回非零退出码 |
+| `CONTROL_UNCERTAIN` | `unknown` | 控制 | 控制命令发出后超时、断线或无法判定是否生效 |
+| `DB_ERROR` | `failed` | 两者 | 除锁冲突外的单机数据库访问异常 |

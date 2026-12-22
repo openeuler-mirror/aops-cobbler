@@ -49,14 +49,14 @@ def parse_install_rpms(install_rpm):
     return names
 
 
-def run_ipmitool(bmc_ip, bmc_user_name, bmc_passwd, *command):
+def run_ipmitool(bmc_ip, bmc_user_name, bmc_passwd, *command, timeout=IPMITOOL_TIMEOUT):
     """Run ipmitool without passing untrusted BMC values through a shell."""
     try:
         result = subprocess.run([
             "ipmitool", "-H", bmc_ip, "-I", "lanplus",
             "-U", bmc_user_name, "-P", bmc_passwd,
             *command
-        ], timeout=IPMITOOL_TIMEOUT)
+        ], timeout=timeout)
     except subprocess.TimeoutExpired:
         return 1
     except OSError:
