@@ -67,6 +67,7 @@ EXPECTED_SCHEMA = {
     },
     "host": {
         "CHECK_BMC_CONNECTION": int,
+        "BMC_POWER_MODE": str,
         "SCHEDULER_INTERVAL_TIME": int,
         "OS_INSTALLED_TIME": int,
         "RPM_SEARCH_TIMEOUT": int,
@@ -121,6 +122,12 @@ class TestDefaultConfig(unittest.TestCase):
         self.assertIs(type(value), str)
         self.assertTrue(value)
         self.assertTrue(os.path.isabs(value))
+
+    def test_blank_power_mode_is_not_replaced_by_control(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ini = Path(directory) / "empty-mode.ini"
+            ini.write_text("[host]\nbmc_power_mode =   \n", encoding="utf-8")
+            self.assertEqual(Config(str(ini), default=self.cfg).host["BMC_POWER_MODE"], "")
 
     def test_expected_sections_and_keys_structure(self):
         """Test default_config defines exact expected sections and uppercase keys."""
@@ -256,6 +263,7 @@ class TestDefaultConfig(unittest.TestCase):
     def test_host_defaults_and_ranges(self):
         """Test host check, scheduler, timeout, IP pool, mask, and gateway defaults."""
         host = self.cfg.host
+        self.assertEqual(host["BMC_POWER_MODE"], "control")
         self.assertIn(host["CHECK_BMC_CONNECTION"], {0, 1})
         self.assertEqual(host["CHECK_BMC_CONNECTION"], 1)
 

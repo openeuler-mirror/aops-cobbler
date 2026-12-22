@@ -20,6 +20,7 @@ let polling = false;
 function setHealthSnapshot(snapshot, error = null) {
     appState.health.snapshot = snapshot;
     appState.health.error = error;
+    currentView?.onHealthChange?.(ctx);
     const meta = HEALTH_STATUS_META[snapshot?.data.status] ?? { label: "自检失败", tone: "err" };
     for (const prefix of ["side", "top"]) {
         document.getElementById(prefix + "HealthText").textContent = meta.label;

@@ -279,6 +279,17 @@ class TestCancelInstall(unittest.TestCase):
             new_round, _ = self._lifecycle(session).begin(host_id)
             self.assertNotEqual(new_round, round_id)
 
+    def test_cancel_guard_skips_stale_action_and_still_cleans(self):
+        host_id, _, _ = self._add_host(start_install=True)
+        with patch.object(InstallationLifecycle, "cancel_power_guard") as guard:
+            guard.return_value.__enter__.return_value = False
+            response = self._post_cancel({"host_list": [{"host_id": host_id}], "power_action": "power_off"})
+        item = response.get_json()["data"][0]
+        self.assertEqual(item["power_action_result"], "skipped")
+        self.assertIn("跳过", item["warning"])
+        self.assertEqual(item["cleanup_state"], "done")
+        self.power.power_off.assert_not_called()
+
     def test_ipmi_actions_succeed_and_failures_do_not_rollback_cancel(self):
         host1_id, _, _ = self._add_host(
             host_name="node-boot", bmc_ip="192.0.2.41", host_ip="10.10.192.241",
@@ -293,6 +304,15 @@ class TestCancelInstall(unittest.TestCase):
             host_name="node-exc", bmc_ip="192.0.2.44", host_ip="10.10.192.244",
             host_mac="52:54:00:ab:cd:44", start_install=True)
 
+        def boot_disk(snapshot, *, timeout):
+            self.assertEqual(timeout, 15)
+            self.connect.assert_not_called()
+            with self.sessions() as observer:
+                self.assertEqual(observer.get(RawHost, host1_id).status, 4)
+                self.assertEqual(observer.get(InstallationCleanup, host1_id).state, "pending")
+            return 0
+
+        self.power.set_boot_disk.side_effect = boot_disk
         resp1 = self._post_cancel({
             "host_list": [{"host_id": host1_id}],
             "power_action": "boot_disk",
@@ -314,7 +334,9 @@ class TestCancelInstall(unittest.TestCase):
         self.assertEqual(item2["power_action_result"], "succeed")
         self.assertEqual(item2["warning"], "")
         self.power.power_off.assert_called_once()
+        self.assertEqual(self.power.power_off.call_args.kwargs, {"timeout": 15})
 
+        self.power.set_boot_disk.side_effect = None
         self.power.set_boot_disk.return_value = 1
         resp3 = self._post_cancel({
             "host_list": [{"host_id": host3_id}],
@@ -327,15 +349,21 @@ class TestCancelInstall(unittest.TestCase):
         self.assertEqual(item3["warning"], InstallCons.CANCEL_IPMI_BOOT_DISK_FAILED_TIPS)
 
         self.power.power_off.side_effect = RuntimeError("bmc unreachable")
-        resp4 = self._post_cancel({
-            "host_list": [{"host_id": host4_id}],
-            "power_action": "power_off",
-        })
+        with self.assertLogs("cobbled.log.log", level="ERROR") as logs:
+            resp4 = self._post_cancel({
+                "host_list": [{"host_id": host4_id}],
+                "power_action": "power_off",
+            })
         item4 = resp4.get_json()["data"][0]
         self.assertEqual(item4["result"], "succeed")
         self.assertEqual(item4["cleanup_state"], "done")
         self.assertEqual(item4["power_action_result"], "failed")
         self.assertEqual(item4["warning"], InstallCons.CANCEL_IPMI_POWER_OFF_FAILED_TIPS)
+        self.assertTrue(
+            any("Traceback" in line and "RuntimeError: bmc unreachable" in line
+                for line in logs.output),
+            logs.output,
+        )
 
         with self.sessions() as session:
             self.assertEqual(session.get(RawHost, host3_id).status, 4)

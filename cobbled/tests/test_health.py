@@ -128,6 +128,14 @@ class TestHealthCheckEndpoint(unittest.TestCase):
             monotonic_func=lambda: self.clock[0],
         )
 
+    def test_power_mode_in_live_and_full(self):
+        checker = self._make_checker(cache_ttl=0)
+        for raw, expected in [(None, "control"), (" QUERY ", "query"), ("off", "off"), ("bad", "off")]:
+            if raw is not None:
+                self.config.host["BMC_POWER_MODE"] = raw
+            self.assertEqual(checker.check_live()["bmc_power_mode"], expected)
+            self.assertEqual(checker.check_full()["bmc_power_mode"], expected)
+
     def test_live_mode_returns_200_without_external_checks(self):
         mysql_provider = MagicMock(side_effect=AssertionError("MySQL should not be called in live mode"))
         cobbler_factory = MagicMock(side_effect=AssertionError("Cobbler should not be called in live mode"))
@@ -509,6 +517,7 @@ class TestHealthCheckEndpoint(unittest.TestCase):
         self.assertEqual(body["msg"], HealthCons.DEGRADED_TIPS)
         self.assertEqual(body["data"]["status"], "degraded")
         self.assertEqual(body["data"]["reason"], "health_check_timeout")
+        self.assertEqual(body["data"]["bmc_power_mode"], "control")
         self.assertEqual(call_count, 1)
         self.assertEqual(owner_result[0]["status"], "ok")
         self.assertIsNone(checker._inflight_event)

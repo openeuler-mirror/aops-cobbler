@@ -90,7 +90,8 @@ class Config:
             option = (section, key.upper())
             if option in _NON_EMPTY_OPTIONS and not value.strip():
                 raise ValueError(f"{key} must not be empty")
-            if not value:
+            # An explicitly empty mode must fail closed instead of inheriting control.
+            if not value and option != ("host", "BMC_POWER_MODE"):
                 continue
             value_type = type(section_defaults.get(key.upper()))
             if value_type is int:

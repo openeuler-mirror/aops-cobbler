@@ -12,6 +12,7 @@
 # ******************************************************************************/
 """安装启动编排：配置全部就绪后，逐主机持久化状态并启动。"""
 
+import inspect
 import ipaddress
 import os
 import re
@@ -20,7 +21,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Optional, Union
 
-from cobbled.conf.constant import HostCons, InstallCons, KsCons, ScriptCons
+from cobbled.conf.constant import HostCons, InstallCons, KsCons, PowerCons, ScriptCons
 from cobbled.install_manager.configuration import CobblerInstallationConfiguration
 from cobbled.install_manager.lifecycle import (
     InstallationConflict,
@@ -356,7 +357,7 @@ _CANCEL_POWER_HANDLERS = {
 
 
 class CancelInstallationWorkflow:
-    """取消装机编排：逐主机持久化收尾、立即尝试清理 Cobbler 并按需执行 IPMI 止损。"""
+    """取消装机编排：逐主机持久化收尾、按需执行 IPMI 止损后清理 Cobbler。"""
 
     def __init__(self, connect_cobbler, host_store, power, lifecycle_factory=None):
         self.connect_cobbler = connect_cobbler
@@ -378,13 +379,23 @@ class CancelInstallationWorkflow:
             return None, InstallCons.CANCEL_HOST_IDENTIFIER_MISMATCH_TIPS
         return db_host, None
 
-    def _run_power_action(self, snapshot, power_action):
+    def _run_power_action(self, lifecycle, snapshot, power_action):
         handler_spec = _CANCEL_POWER_HANDLERS.get(power_action)
         if handler_spec is None:
             return "skipped", None
         method_name, failure_tip = handler_spec
         try:
-            exit_code = getattr(self.power, method_name)(snapshot)
+            with lifecycle.cancel_power_guard(snapshot["host_id"], snapshot["installation_round"]) as valid:
+                if not valid:
+                    return "skipped", "装机轮次或清理状态已变化，已跳过取消时的电源操作"
+                handler = getattr(self.power, method_name)
+                # 在调用前适配旧接口，避免捕获执行中的 TypeError 后重复下发。
+                options = {"timeout": PowerCons.CANCEL_IPMI_TIMEOUT}
+                try:
+                    inspect.signature(handler).bind(snapshot, **options)
+                except TypeError:
+                    options = {}
+                exit_code = handler(snapshot, **options)
         except Exception:
             LOGGER.exception("Failed to execute IPMI %s for host %s",
                              power_action, snapshot["host_id"])
@@ -402,12 +413,12 @@ class CancelInstallationWorkflow:
 
         def connect_cobbler_for_batch():
             nonlocal cobbler_unavailable_error
+            if cobbler_unavailable_error is not None:
+                raise cobbler_unavailable_error.with_traceback(None)
             try:
                 return self.connect_cobbler()
             except Exception as error:
-                cobbler_unavailable_error = (
-                    f"连接 Cobbler失败（{type(error).__name__}），等待重试"
-                )
+                cobbler_unavailable_error = error
                 raise
 
         try:
@@ -464,26 +475,22 @@ class CancelInstallationWorkflow:
                     entry["result"] = "succeed"
 
                     warnings = []
-                    if cobbler_unavailable_error is not None:
-                        cleanup_state = "pending"
-                        cleanup_error = cobbler_unavailable_error
-                    else:
-                        try:
-                            cleanup_state, cleanup_error = lifecycle.clean_host(
-                                snapshot["host_id"], connect_cobbler_for_batch)
-                        except Exception:
-                            LOGGER.exception("Immediate cleanup failed unexpectedly for host %s",
-                                             snapshot["host_id"])
-                            cleanup_state = "pending"
-                            cleanup_error = InstallCons.COBBLER_SYSTEM_TIPS
-                    entry["cleanup_state"] = cleanup_state
-                    if cleanup_error:
-                        warnings.append(cleanup_error)
-
-                    power_result, power_warning = self._run_power_action(snapshot, power_action)
+                    power_result, power_warning = self._run_power_action(lifecycle, snapshot, power_action)
                     entry["power_action_result"] = power_result
                     if power_warning:
                         warnings.append(power_warning)
+
+                    try:
+                        cleanup_state, cleanup_error = lifecycle.clean_host(
+                            snapshot["host_id"], connect_cobbler_for_batch)
+                    except Exception:
+                        LOGGER.exception("Immediate cleanup failed unexpectedly for host %s",
+                                         snapshot["host_id"])
+                        cleanup_state = "pending"
+                        cleanup_error = InstallCons.COBBLER_SYSTEM_TIPS
+                    entry["cleanup_state"] = cleanup_state
+                    if cleanup_error:
+                        warnings.append(cleanup_error)
                     entry["warning"] = "; ".join(warnings)
         except Exception as error:
             LOGGER.exception("Failed to cancel install: %s", error)

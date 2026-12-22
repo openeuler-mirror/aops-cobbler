@@ -262,3 +262,11 @@ export async function getHealth({ mode = "full", refresh = false } = {}) {
     if (!hasChecks) throw new ApiError(msg || "自检响应缺少检查结果", { status: response.status, code, data });
     return { httpStatus: response.status, code, msg, data };
 }
+
+export function queryPowerStatus(hostIds) {
+    return result("queryPowerStatus", jsonBody({ host_list: hostIds.map(host_id => ({ host_id })) }));
+}
+
+export function controlPower(hostIds, action) {
+    return result("controlPower", jsonBody({ host_list: hostIds.map(host_id => ({ host_id })), action }));
+}

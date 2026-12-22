@@ -14,6 +14,15 @@ class TestIPMIPower(unittest.TestCase):
         self.host = {"bmc_ip": "192.0.2.1", "bmc_user_name": "test", "bmc_passwd": "encrypted"}
         self.power = power.IPMIPower()
 
+    def test_cancel_timeout_applies_to_each_command(self):
+        with patch.object(power.AesUtil, "decrypt_stored", return_value="password"), patch.object(
+                validate_util.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            self.power.set_boot_disk(self.host, timeout=15)
+            self.power.power_off(self.host, timeout=15)
+            self.power.start(self.host)
+            self.assertEqual([item.kwargs["timeout"] for item in run.call_args_list], [15, 15, 15, 30, 30])
+
     def test_connection_failure_returns_plain_message(self):
         with patch.object(validate_util.configuration, "host", {"CHECK_BMC_CONNECTION": 1}), \
                 patch.object(power.AesUtil, "decrypt_stored", return_value="password"), \

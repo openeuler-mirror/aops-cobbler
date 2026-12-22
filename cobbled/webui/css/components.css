@@ -237,6 +237,7 @@ tbody tr.is-focused, tbody tr[aria-selected="true"] { background: var(--surface-
 .cell-primary { font-weight: 500; }
 .cell-secondary { margin-top: 2px; }
 .row-actions { gap: 6px; flex-wrap: nowrap; }
+#hostRows .row-actions:has([data-action="power_query"]) { flex-wrap: wrap; min-width: 18rem; max-width: 25rem; }
 .table-footer { margin: 0; padding: 10px 14px; border-top: 1px solid var(--border); }
 .pagination [aria-current="page"] { color: var(--accent-ink); background: var(--accent-tint); }
 .pagination .input { width: 5rem; }

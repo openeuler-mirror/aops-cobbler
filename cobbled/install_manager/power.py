@@ -43,22 +43,24 @@ class IPMIPower:
                 host.get("bmc_ip"), host.get("bmc_user_name"), password,
                 "power", "reset")
 
-    def set_boot_disk(self, host):
+    def set_boot_disk(self, host, *, timeout=None):
         """Configure next boot device back to local disk."""
         password = self._password(host)
         if password is None:
             return 1
+        options = {} if timeout is None else {"timeout": timeout}
         return run_ipmitool(
             host.get("bmc_ip"), host.get("bmc_user_name"), password,
-            "chassis", "bootdev", "disk")
+            "chassis", "bootdev", "disk", **options)
 
-    def power_off(self, host):
+    def power_off(self, host, *, timeout=None):
         """Configure bootdev to disk, then power off; return the first nonzero exit code."""
         password = self._password(host)
         if password is None:
             return 1
+        options = {} if timeout is None else {"timeout": timeout}
         return run_ipmitool(
             host.get("bmc_ip"), host.get("bmc_user_name"), password,
-            "chassis", "bootdev", "disk") or run_ipmitool(
+            "chassis", "bootdev", "disk", **options) or run_ipmitool(
                 host.get("bmc_ip"), host.get("bmc_user_name"), password,
-                "power", "off")
+                "power", "off", **options)

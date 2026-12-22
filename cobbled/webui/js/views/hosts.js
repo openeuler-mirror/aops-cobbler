@@ -1,10 +1,11 @@
 import {
     addHost, autoInstall, batchAddHost, cancelInstall, deleteHost, downloadLogFile, getHostTemplateFile,
-    queryHosts, queryISO, queryKickstart, queryScript, stripSuffix, updateHost,
+    controlPower, queryPowerStatus, queryHosts, queryISO, queryKickstart, queryScript, stripSuffix, updateHost,
 } from "../api.js";
 import {
     appState, canCancelHost, CLEANUP_STATE_META, getSelectedHosts, HOST_STATUS_META, isCleanupActive,
-    isHostLocked, ROUTES,
+    isHostLocked, ROUTES, BMC_CHECK_META, POWER_STATE_META, POWER_ACTION_META, POWER_RESULT_META,
+    MAX_POWER_BATCH_SIZE, getBmcPowerMode, isPowerControlDisabled, clearHostPowerCache,
 } from "../state.js";
 import {
     applyFormErrors, bindFieldBlurValidation, closeDrawer, confirmAction, copyText, downloadBlob,
@@ -55,7 +56,9 @@ function hostRow(host, index) {
             <td class="mono">${display(host.host_ip)}</td>
             <td>${renderStatusCell(HOST_STATUS_META[host.status])}</td>
             <td>${renderStatusCell(CLEANUP_STATE_META[host.cleanup?.state])}</td>
+            ${powerFields(host).map(([, value]) => `<td>${value}</td>`).join("")}
             <td><div class="row-actions">
+                ${powerButtons([host], "text-link")}
                 <button class="text-link" data-action="detail">详情</button>
                 <button class="text-link" data-action="install" ${lock}>装机</button>
                 ${canCancelHost(host) ? '<button class="text-link" data-action="cancel">取消</button>' : ""}
@@ -79,6 +82,7 @@ function updateSelection() {
     }
     byId("hostSelection").hidden = !selected.length;
     byId("selectionInfo").textContent = `已选 ${selected.length} 台` + (locked ? " · 所选含锁定主机，不能装机或删除" : "");
+    byId("batchPower").innerHTML = powerButtons(selected);
     byId("batchInstall").disabled = locked || !selected.length;
     byId("batchCancel").disabled = !selected.some(canCancelHost);
     byId("batchDelete").disabled = locked || !selected.length;
@@ -88,7 +92,7 @@ function updateList() {
     byId("hostError").replaceChildren();
     byId("hostSummary").innerHTML = summary();
     byId("hostRows").innerHTML = hosts.items.map(hostRow).join("") ||
-        '<tr><td colspan="7"><div class="empty-state">暂无符合条件的主机</div></td></tr>';
+        `<tr><td colspan="${hostColumnCount()}"><div class="empty-state">暂无符合条件的主机</div></td></tr>`;
     hosts.selectedIds = new Set(getSelectedHosts(appState).map(host => host.host_id));
     updateSelection();
     byId("hostTotal").textContent = `共 ${hosts.totalCount} 台`;
@@ -124,7 +128,7 @@ export async function silentRefresh(ctx) {
         if (seq !== hosts.requestSeq) return;
         byId("hostError").innerHTML = renderErrorNotice(error);
         if (!hosts.items.length) {
-            byId("hostRows").innerHTML = '<tr><td colspan="7">无法加载主机，请点击刷新重试。</td></tr>';
+            byId("hostRows").innerHTML = `<tr><td colspan="${hostColumnCount()}">无法加载主机，请点击刷新重试。</td></tr>`;
         }
     } finally {
         if (seq === hosts.requestSeq) ctx.syncPolling();
@@ -138,7 +142,7 @@ function changePage(ctx, pageNo) {
     ctx.syncPolling();
     byId("hostError").replaceChildren();
     byId("hostSummary").replaceChildren();
-    byId("hostRows").innerHTML = '<tr><td colspan="7" class="cell-secondary">正在加载主机…</td></tr>';
+    byId("hostRows").innerHTML = `<tr><td colspan="${hostColumnCount()}" class="cell-secondary">正在加载主机…</td></tr>`;
     byId("hostTotal").textContent = "";
     byId("pageCount").textContent = "";
     byId("pageNo").value = pageNo;
@@ -212,7 +216,11 @@ function bindActions(ctx) {
         if (!row || event.target.closest("input, label, a, select, textarea, button:disabled")) return;
         const host = hosts.items[row.dataset.index];
         const action = event.target.closest("button")?.dataset.action || "detail";
-        hostAction(ctx, host, action);
+        return hostAction(ctx, host, action, event.target.closest("button"));
+    };
+    byId("batchPower").onclick = event => {
+        const button = event.target.closest("button");
+        if (button && !button.disabled) return powerAction(ctx, getSelectedHosts(appState), button);
     };
     byId("clearSelection").onclick = () => {
         hosts.selectedIds.clear();
@@ -258,6 +266,7 @@ export async function render(ctx) {
         <div class="selection-bar" id="hostSelection" hidden>
             <span class="selection-info" id="selectionInfo"></span>
             <div class="toolbar-group">
+                <div class="toolbar-group" id="batchPower"></div>
                 <button class="btn btn-primary btn-sm" id="batchInstall">发起自动装机</button>
                 <button class="btn btn-sm" id="batchCancel">取消装机</button>
                 <button class="btn btn-danger btn-sm" id="batchDelete">删除所选</button>
@@ -270,7 +279,9 @@ export async function render(ctx) {
                     <thead><tr>
                         <th><input type="checkbox" id="selectPage" aria-label="全选本页"></th>
                         <th>主机名 / MAC</th><th>BMC IP</th><th>业务 IP</th>
-                        <th>主机状态</th><th>清理状态</th><th>操作</th>
+                        <th>主机状态</th><th>清理状态</th>
+                        <th id="bmcHeader" hidden>BMC 检测</th><th id="powerHeader" hidden>电源状态</th>
+                        <th>操作</th>
                     </tr></thead>
                     <tbody id="hostRows"></tbody>
                 </table>
@@ -291,6 +302,7 @@ export async function render(ctx) {
                 </form>
             </div>
         </div>`;
+    syncPowerHeaders();
     bindFilters(ctx);
     bindActions(ctx);
     await changePage(ctx, hosts.pageNo);
@@ -322,7 +334,7 @@ async function downloadLog(host) {
     }
 }
 
-async function write(ctx, button, busyText, operation) {
+async function write(ctx, button, busyText, operation, refreshHosts = true) {
     if (hosts.writing) {
         showToast("正在处理上一项操作，请稍后重试。", "info");
         return;
@@ -336,7 +348,7 @@ async function write(ctx, button, busyText, operation) {
     let refresh = false;
     try {
         await operation();
-        refresh = true;
+        refresh = refreshHosts;
     } catch (error) {
         const formError = button.closest("form")?.querySelector("#drawerFormError");
         if (formError) formError.innerHTML = renderErrorNotice(error);
@@ -369,6 +381,7 @@ async function removeHosts(ctx, targets, button) {
     }
     await write(ctx, button, "正在删除…", async () => {
         await deleteHost(ids);
+        clearHostPowerCache(appState, ids);
         ids.forEach(id => hosts.selectedIds.delete(id));
         if (button.isConnected && button.closest(".drawer")) closeDrawer();
         showToast(`已删除 ${ids.length} 台主机`, "ok");
@@ -376,6 +389,7 @@ async function removeHosts(ctx, targets, button) {
 }
 
 function hostAction(ctx, host, action, button) {
+    if (action.startsWith("power_")) return powerAction(ctx, [host], button);
     switch (action) {
         case "detail":
             openDetail(ctx, host);
@@ -418,6 +432,7 @@ function detailMarkup(host) {
         ["主机 ID", display(host.host_id), "host_id"],
         ["MAC 地址", display(host.host_mac)],
         ["BMC IP", display(host.bmc_ip)],
+        ...powerFields(host),
         ["BMC 用户名", display(host.bmc_user_name)],
         ["业务 IP", display(host.host_ip)],
         ["主机状态", renderStatusCell(HOST_STATUS_META[host.status])],
@@ -437,6 +452,7 @@ function detailMarkup(host) {
                 </dd></div>`).join("")}
         </dl>
         <div class="form-actions">
+            ${powerButtons([host])}
             <button class="btn btn-primary" data-action="install" ${lock}>发起装机</button>
             ${canCancelHost(host) ? '<button class="btn" data-action="cancel">取消装机</button>' : ""}
             <button class="btn" data-action="edit" ${lock}>编辑主机</button>
@@ -567,6 +583,7 @@ function openHostForm(ctx, host) {
             if (!values.bmc_passwd) values.bmc_passwd = host.bmc_passwd;
             try {
                 await updateHost(values);
+                clearHostPowerCache(appState, [host.host_id]);
             } catch (error) {
                 if (form.isConnected && error.status === 400 && /passwd|password|密码/i.test(error.message)) {
                     applyFormErrors(form, { bmc_passwd: "服务端未接受密码，请重新输入 1 至 128 个字符的新密码。" });
@@ -839,4 +856,165 @@ function openCancel(ctx, targets) {
         const { data } = await cancelInstall({ host_list: hostList, power_action: values.power_action });
         showReceipt(ctx, form, "cancel", data, targets);
     });
+}
+
+let displayedMode;
+
+function hostColumnCount() {
+    return getBmcPowerMode() === "off" ? 7 : 9;
+}
+
+function syncPowerHeaders() {
+    displayedMode = getBmcPowerMode();
+    byId("bmcHeader").hidden = byId("powerHeader").hidden = displayedMode === "off";
+}
+
+function refreshPowerCells() {
+    if (appState.route !== "hosts" || !byId("hostRows")) return;
+    if (hosts.items.length) byId("hostRows").innerHTML = hosts.items.map(hostRow).join("");
+    else {
+        const placeholder = byId("hostRows").querySelector("td");
+        if (placeholder) placeholder.colSpan = hostColumnCount();
+    }
+    updateSelection();
+    refreshDetail?.();
+}
+
+export function onHealthChange(ctx) {
+    if (!byId("hostRows") || displayedMode === getBmcPowerMode()) return;
+    syncPowerHeaders();
+    refreshPowerCells();
+    if (byId("submitPower") || (displayedMode === "off" && byId("verifyPower"))) closeDrawer();
+}
+
+function powerReading(cached, field, meta) {
+    if (!cached) return "未检测";
+    return renderStatusCell(meta[cached[field]] ?? meta.unknown) +
+        `<div class="cell-secondary">${formatDateTime(cached.checked_at)}</div>`;
+}
+
+function powerFields(host) {
+    if (getBmcPowerMode() === "off") return [];
+    const cached = hosts.powerCache.get(host.host_id);
+    return [
+        ["BMC 检测", powerReading(cached, "bmc_check", BMC_CHECK_META)],
+        ["电源状态", powerReading(cached, "power_state", POWER_STATE_META)],
+    ];
+}
+
+function powerButtons(targets, style = "btn btn-sm") {
+    const mode = getBmcPowerMode();
+    if (mode === "off" || !targets.length) return "";
+    const query = `<button class="${style}" data-action="power_query">检测 BMC</button>
+        <button class="${style}" data-action="power_refresh">刷新电源状态</button>`;
+    if (mode === "query") return query;
+    return query + Object.entries(POWER_ACTION_META).map(([action, { label }]) => {
+        const disabled = targets.every(host => isPowerControlDisabled(host, hosts.powerCache.get(host.host_id), action));
+        return `<button class="${style}" data-action="${action}" ${disabled ? "disabled" : ""}>${label}</button>`;
+    }).join("");
+}
+
+function powerAction(ctx, targets, button) {
+    if (hosts.writing || !targets.length || button.disabled) return;
+    if (targets.length > MAX_POWER_BATCH_SIZE) {
+        showToast(`请分批选择，每批最多 ${MAX_POWER_BATCH_SIZE} 台主机。`, "warn");
+        return;
+    }
+    const action = button.dataset.action;
+    if (action === "power_query" || action === "power_refresh") return runPowerQuery(ctx, targets, button);
+    if (getBmcPowerMode() === "control") openPowerControl(ctx, targets, action);
+}
+
+async function runPowerQuery(ctx, targets, button) {
+    if (getBmcPowerMode() === "off" || hosts.writing) return;
+    await write(ctx, button, "正在检测…", async () => {
+        const { data } = await queryPowerStatus(targets.map(host => host.host_id));
+        const checked_at = Date.now();
+        for (const result of data) hosts.powerCache.set(result.host_id, { ...result, checked_at });
+        refreshPowerCells();
+        if (button.isConnected && button.id === "verifyPower") {
+            byId("verifiedPower").innerHTML = drawerTable(["主机", "BMC 检测", "最新电源状态", "原因"],
+                targets.map(host => `<tr><td>${identity(host)}</td>
+                    ${powerFields(host).map(([, value]) => `<td>${value}</td>`).join("")}
+                    <td>${display(hosts.powerCache.get(host.host_id)?.reason)}</td></tr>`));
+        }
+    }, false);
+}
+
+function openPowerControl(ctx, targets, action) {
+    const { label, danger } = POWER_ACTION_META[action];
+    const warning = `${label}可能导致未保存的数据丢失。`;
+    const rows = targets.map(host => {
+        const skip = host.status === 3 || isCleanupActive(host);
+        return `<tr><td>${identity(host)}</td><td>${skip ? "装机中或待清理，将被跳过" : "待执行（下发前校验状态）"}</td></tr>`;
+    });
+    openDrawer({
+        title: `确认${label}`,
+        body: `<p>对 ${targets.length} 台主机执行${label}</p>
+            ${danger ? `<div class="notice is-warn">${warning}</div>` : ""}
+            ${drawerTable(["主机 / BMC IP", "说明"], rows)}
+            <div class="form-actions">
+                <button class="btn" id="cancelPower">取消</button>
+                <button class="btn ${danger ? "btn-danger" : "btn-primary"}" id="submitPower">确认${label}</button>
+            </div>`,
+    });
+    byId("cancelPower").onclick = closeDrawer;
+    const button = byId("submitPower");
+    button.onclick = async () => {
+        if (button.disabled || hosts.writing) return;
+        if (danger && !await confirmAction({
+            title: `再次确认${label}`, message: warning, confirmText: label, danger: true,
+        })) return;
+        if (!button.isConnected || getBmcPowerMode() !== "control") return;
+        byId("cancelPower").disabled = true;
+        await write(ctx, button, "正在提交…", async () => {
+            const ids = targets.map(host => host.host_id);
+            let results;
+            try {
+                const { data } = await controlPower(ids, action);
+                if (!Array.isArray(data)) throw new Error("未收到有效结果");
+                results = data;
+            } catch (error) {
+                clearHostPowerCache(appState, ids);
+                if (button.isConnected) showPowerVerification(ctx, targets, renderErrorNotice(error) +
+                    '<div class="notice is-warn">命令可能已下发，请查询核实，切勿重复提交。</div>', "查询核实");
+                refreshPowerCells();
+                return;
+            }
+            clearHostPowerCache(appState, results.filter(item =>
+                ["accepted", "unknown"].includes(item.result)).map(item => item.host_id));
+            if (button.isConnected) showPowerResults(ctx, targets, action, results);
+            refreshPowerCells();
+        }, false);
+    };
+}
+
+function showPowerResults(ctx, targets, action, results) {
+    const summary = ["accepted", "skipped", "failed", "unknown"].map(key =>
+        `${POWER_RESULT_META[key].label} ${results.filter(item => item.result === key).length}`).join(" · ");
+    const rows = results.map(item => {
+        const host = targets.find(target => target.host_id === item.host_id);
+        return `<tr><td>${host ? identity(host) : display(item.host_id)}</td>
+            <td>${renderStatusCell(POWER_STATE_META[item.power_state])}</td>
+            <td>${renderStatusCell(POWER_RESULT_META[item.result])}</td><td>${display(item.reason)}</td></tr>`;
+    });
+    const accepted = targets.filter(host => results.some(item =>
+        item.host_id === host.host_id && item.result === "accepted"));
+    let body = `<p>${POWER_ACTION_META[action].label} · ${summary}</p>` +
+        drawerTable(["主机", "操作前状态", "结果", "原因"], rows);
+    if (accepted.length && action === "power_soft") {
+        body += '<div class="notice is-warn">请等待并确认主机已关机后再开始装机。</div>';
+    }
+    if (accepted.length && action === "power_reset") {
+        body += '<div class="notice is-warn">复位命令已受理，请核实系统启动情况</div>';
+    }
+    showPowerVerification(ctx, action === "power_reset" ? [] : accepted, body, "刷新状态");
+}
+
+function showPowerVerification(ctx, targets, body, label) {
+    if (targets.length) body += `<div class="form-actions">
+        <button class="btn" id="verifyPower">${label}</button></div><div id="verifiedPower"></div>`;
+    openDrawer({ title: "电源控制结果", body });
+    const button = byId("verifyPower");
+    if (button) button.onclick = () => runPowerQuery(ctx, targets, button);
 }

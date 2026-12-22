@@ -56,6 +56,19 @@ class TestInstallationLifecycle(unittest.TestCase):
     def finish(self, succeeded=True):
         return self.lifecycle.finish('host-1', self.round_id, succeeded=succeeded)
 
+    def test_cancel_grace_period_and_guard_recheck(self):
+        self.lifecycle.cancel("host-1")
+        self.assertEqual(self.task().next_attempt_at, self.now + timedelta(seconds=60))
+        self.lifecycle.clean_due(self.connect)
+        self.connect.assert_not_called()
+        for token, expected in [(self.round_id, True), ("stale", False)]:
+            with self.lifecycle.cancel_power_guard("host-1", token) as valid:
+                self.assertEqual(valid, expected)
+            self.assertFalse(self.session.in_transaction())
+        self.lifecycle.clean_host("host-1", self.connect)
+        with self.lifecycle.cancel_power_guard("host-1", self.round_id) as valid:
+            self.assertFalse(valid)
+
     def test_completion_is_durable_and_does_not_call_remote(self):
         self.lifecycle.notify('192.0.2.1', self.round_id, '192.0.2.100')
         with self.sessions() as observer:
