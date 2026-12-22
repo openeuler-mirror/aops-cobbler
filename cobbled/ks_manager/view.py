@@ -35,6 +35,27 @@ ks_dir = os.path.join(configuration.ks.get("HTTP_DIR"), "ks")
 if not os.path.exists(ks_dir):
     FileUtil.makedirs(ks_dir)
 
+KSVALIDATOR_TIMEOUT = 30
+
+
+def validate_ks_content(ks_content):
+    """Validate kickstart syntax, returning an error response or None."""
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.ks', encoding='utf-8') as temp_file:
+        temp_file.write(ks_content)
+        temp_file.flush()
+        try:
+            result = subprocess.run(
+                ['ksvalidator', temp_file.name], capture_output=True, text=True,
+                timeout=KSVALIDATOR_TIMEOUT)
+        except FileNotFoundError:
+            return ResUtil.failed(KsCons.CHECK_KS_VALIDATOR_MISSING_TIPS)
+        except subprocess.TimeoutExpired:
+            return ResUtil.failed(KsCons.CHECK_KS_VALIDATOR_TIMEOUT_TIPS)
+        except OSError:
+            return ResUtil.failed(KsCons.CHECK_KS_VALIDATOR_RUN_TIPS)
+        if result.returncode:
+            return ResUtil.failed(result.stderr)
+
 
 class AddKickstart(JsonObjectResource):
     """
@@ -52,12 +73,9 @@ class AddKickstart(JsonObjectResource):
             return check_ks_result
 
         # 使用系统临时文件校验ks文件是否有语法错误
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.ks', encoding='utf-8') as temp_file:
-            temp_file.write(ks_content)
-            temp_file.flush()
-            check_ks_result = subprocess.run(['ksvalidator', temp_file.name], capture_output=True, text=True)
-            if check_ks_result.returncode:
-                return ResUtil.failed(check_ks_result.stderr)
+        check_ks_result = validate_ks_content(ks_content)
+        if check_ks_result:
+            return check_ks_result
 
         # 写入ks文件
         ks_full_path = os.path.join(ks_dir, ks_name + ".ks")
@@ -88,12 +106,9 @@ class UpdateKickstart(JsonObjectResource):
             return ResUtil.failed(KsCons.CHECK_KS_EXITS_TIPS)
 
         # 使用系统临时文件校验ks文件是否有语法错误
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.ks', encoding='utf-8') as temp_file:
-            temp_file.write(ks_content)
-            temp_file.flush()
-            check_ks_result = subprocess.run(['ksvalidator', temp_file.name], capture_output=True, text=True)
-            if check_ks_result.returncode:
-                return ResUtil.failed(check_ks_result.stderr)
+        check_ks_result = validate_ks_content(ks_content)
+        if check_ks_result:
+            return check_ks_result
 
         # 更新ks文件
         FileUtil.write_file_content(ks_full_path, ks_content)
