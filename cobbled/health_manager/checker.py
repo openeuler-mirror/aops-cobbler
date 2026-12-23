@@ -364,6 +364,7 @@ class HealthChecker:
         targets = (
             ("ipmitool", bmc_required),
             ("ksvalidator", False),
+            ("bash", False),
         )
         items = {}
         for tool_name, required in targets:
