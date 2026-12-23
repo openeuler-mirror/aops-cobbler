@@ -27,6 +27,7 @@ from cobbled.install_manager.lifecycle import (
     InstallationConflict,
     InstallationLifecycle,
 )
+from cobbled.install_manager.progress import StageEvent, upsert_installation_event
 from cobbled.log.log import LOGGER
 from cobbled.util.file_util import FileUtil
 from cobbled.util.validate_util import parse_install_rpms
@@ -247,15 +248,28 @@ class InstallationWorkflow:
                         installation_config.prepare_shared(ks_content)
                         configuration_ready = True
                     host_name = db_host.host_name + "-" + str(db_host.host_id)
+                    events = []
+
+                    def collect_stage(stage, status):
+                        events.append(StageEvent(stage, status, lifecycle.clock()))
+
                     try:
                         with lifecycle.active(db_host.host_id, round_id):
                             installation_config.prepare_host(
                                 system_name=system_name, host_name=host_name,
                                 round_id=round_id, host_mac=db_host.host_mac,
-                                host_ip=host_ip, bmc_ip=host["bmc_ip"])
+                                host_ip=host_ip, bmc_ip=host["bmc_ip"], on_stage=collect_stage)
+                            for event in events:
+                                upsert_installation_event(host_proxy.session, db_host.host_id, round_id, event)
                     except Exception:
                         host["reason"] = InstallCons.COBBLER_SYSTEM_TIPS
-                        lifecycle.finish(db_host.host_id, round_id, succeeded=False)
+                        failed_stage = "cobbler_system_created"
+                        if events:
+                            # 两个回调都成功时，失败发生在本地持久化阶段。
+                            failed_stage = "dhcp_synced" if len(events) == 1 else None
+                        lifecycle.finish(db_host.host_id, round_id, succeeded=False,
+                                         recorded_events=events, failed_stage=failed_stage,
+                                         reason=failed_stage or "prepare_start")
                         reserved.pop(db_host.host_id)
                         continue
 
@@ -273,7 +287,8 @@ class InstallationWorkflow:
                     for host, _, _, _ in prepared_hosts:
                         host["reason"] = InstallCons.MODIFY_PXE_LINUX_DEFAULT_TIPS
                     for host_id, round_id in reserved.items():
-                        lifecycle.finish(host_id, round_id, succeeded=False)
+                        lifecycle.finish(host_id, round_id, succeeded=False,
+                                         failed_stage="pxe_reboot_sent", reason="pxe_update")
                     reserved.clear()
                     return InstallationResult.failed(InstallCons.MODIFY_PXE_LINUX_DEFAULT_TIPS, result_list)
 
@@ -283,12 +298,14 @@ class InstallationWorkflow:
                         lifecycle.prepare_start(host_id, round_id, host_ip)
                     except InstallationConflict as error:
                         host["reason"] = str(error)
-                        lifecycle.finish(host_id, round_id, succeeded=False)
+                        lifecycle.finish(host_id, round_id, succeeded=False,
+                                         failed_stage="pxe_reboot_sent", reason="prepare_start")
                         reserved.pop(host_id)
                         continue
                     except Exception:
                         host["reason"] = HostCons.UPDATE_HOST_FAILED_TIPS
-                        lifecycle.finish(host_id, round_id, succeeded=False)
+                        lifecycle.finish(host_id, round_id, succeeded=False,
+                                         failed_stage="pxe_reboot_sent", reason="prepare_start")
                         reserved.pop(host_id)
                         continue
 
@@ -300,6 +317,8 @@ class InstallationWorkflow:
                         with lifecycle.active(host_id, round_id):
                             start_failed = bool(self.power.start(host))
                             power_started = not start_failed
+                            if power_started:
+                                lifecycle.record(host_id, round_id, "pxe_reboot_sent")
                     except Exception:
                         LOGGER.exception("Failed to start installation for host %s", host_id)
                         if power_started:
@@ -319,6 +338,7 @@ class InstallationWorkflow:
                         try:
                             lifecycle.finish(
                                 host_id, round_id, succeeded=False,
+                                failed_stage="pxe_reboot_sent", reason="ipmi_start",
                                 restore_host_ip=previous_host_ip)
                         except Exception:
                             host["reason"] += "; " + HostCons.UPDATE_HOST_FAILED_TIPS
@@ -342,7 +362,12 @@ class InstallationWorkflow:
                     with self.host_store() as recovery_store:
                         recovery = self.lifecycle_factory(recovery_store.session)
                         for host_id, round_id in reserved.items():
-                            recovery.finish(host_id, round_id, succeeded=False)
+                            if configuration_ready:
+                                recovery.finish(host_id, round_id, succeeded=False)
+                            else:
+                                recovery.finish(host_id, round_id, succeeded=False,
+                                                failed_stage="cobbler_system_created",
+                                                reason="cobbler_system_created")
                 except Exception:
                     LOGGER.exception("Failed to enqueue installation cleanup; timeout scan will retry")
 

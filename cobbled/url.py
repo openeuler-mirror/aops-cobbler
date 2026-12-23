@@ -44,6 +44,8 @@ SPECIFIC_URLS = {
         (auto_install_view.AutoInstall, RouteCons.AUTO_INSTALL),
         (auto_install_view.CancelInstall, RouteCons.CANCEL_INSTALL),
         (auto_install_view.Notify, RouteCons.NOTIFY),
+        (auto_install_view.QueryInstallProgress, RouteCons.QUERY_INSTALL_PROGRESS),
+        (auto_install_view.QueryInstallLog, RouteCons.QUERY_INSTALL_LOG),
         (auto_install_view.GetInstallLogFile, RouteCons.DOWNLOAD_LOG_FILE),
     ],
     "HOST_URLS": [

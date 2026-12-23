@@ -58,7 +58,7 @@ Prepare a MySQL instance, then run the initialization script. Replace the exampl
 mysql -h 127.0.0.1 -P 3306 -u root -p < database/aops-cobbler.sql
 ```
 
-The script creates and selects the `aops` database, then creates the `raw_host` and `installation_cleanup` tables. To use another database name, update both the SQL script and `database_name` in your configuration file. Grant the application account read and write permissions on both tables, then put the connection settings under `[mysql]`.
+The script creates and selects the `aops` database, then creates the `raw_host`, `installation_cleanup` and `installation_event` tables. To use another database name, update both the SQL script and `database_name` in your configuration file. Grant the application account read and write permissions on all three tables, then put the connection settings under `[mysql]`.
 
 ### 3. Update local configuration
 
@@ -219,12 +219,102 @@ Review these settings before deployment. See [conf/aops-cobbler.ini](./conf/aops
 | `[host] scheduler_interval_time / os_installed_time` | `5` / `30` | Scheduled check interval (1 to 59 minutes) and total installation timeout (at least 1 minute). |
 | `[host] rpm_search_timeout` | `30` | Timeout in seconds for each `yum search` query. Startup validates that the value is from 1 to 30. `install_rpm` accepts at most 10 packages and 256 characters total. |
 | `[host] os_install_log_dir` | `/var/log/osinstall/` | Installation log directory. Match this path with your installation log receiver. |
+| `[host] enable_install_log_view` | `false` | Enable live log reads independently of log timeout checks. Restart after changing this setting. |
 | `[host] enable_install_log_check` | `false` | By default, only the total timeout applies. With an external log receiver and a readable log directory, set this to `true` and restart the service to enable log checks. |
 | `[host] install_log_startup_timeout` | `300` | Grace period after reboot for the first log entry of this installation, in seconds (minimum 1). Log checks start when this period ends. |
 | `[host] install_log_stall_timeout` | `120` | After the grace period, the installation times out if its log stops updating for longer than this many seconds (minimum 1). |
 | `[uwsgi]` | See template | Read by the startup script to generate uWSGI configuration under RPM and systemd. Local `python -m cobbled.manage` does not use uWSGI. |
 
 > Changing the AES key without migrating existing data makes `bmc_passwd` unreadable. Stop the service, generate `/root/aops-aes-key.new` as described in [crypto-key.md](./docs/crypto-key.md), and run `python3 -m cobbled.tools.reencrypt_bmc_passwords --new-key-file /root/aops-aes-key.new` before upgrading or rotating the key. Add `--old-key-file /root/aops-old-aes-key` when the old key is not the current effective key. After migration, configure the new key in `[crypto] key` (or the service `AOPS_AES_KEY` environment variable) before starting the service; otherwise it will use the old or missing key and fail to decrypt passwords. If `--skip-invalid` is used, only exit code `3` from a non-dry-run means a partial migration was committed: already-migrated rows use the new key, so write the new key and start the service immediately while keeping the old key to retry the skipped hosts. Exit code `4` from `--dry-run` only reports that skipped hosts would be found; no data was written, so it must not be treated as a completed migration.
+
+### Installation progress and live logs
+
+Before upgrading, apply `database/migrations/004-installation-progress-events.sql`. Open **详情 → 装机进度与日志** for a host. During installation this tab opens automatically. The stage timeline works with log viewing disabled. The viewer keeps the latest 5,000 lines. Search and clear affect only the local display. Scroll up to pause following. ZIP downloads remain available independently of live viewing.
+
+The following example assumes an isolated installation network. Verify the protocol, port and HOSTNAME with your ISO before production use. On the openEuler receiver, install rsyslog and create the directory. Adjust the group throughout if the service runs outside the root group.
+
+```bash
+dnf install -y rsyslog
+mkdir -p /var/log/osinstall
+chmod 750 /var/log/osinstall
+```
+
+Save this as `/etc/rsyslog.d/aops-cobbler.conf`. Replace the source prefix with your installation network. The sender supplies HOSTNAME, so another machine on the same network could impersonate a host.
+
+```text
+module(load="imtcp")
+
+template(name="AopsOsInstallLog" type="string" string="/var/log/osinstall/%HOSTNAME:::secpath-replace%.log")
+
+ruleset(name="aops_osinstall") {
+	if ($fromhost-ip startswith '172.30.240.') then {
+		action(
+			type="omfile"
+			dynaFile="AopsOsInstallLog"
+			dirCreateMode="0750"
+			fileCreateMode="0640"
+			createDirs="on"
+		)
+		stop
+	}
+}
+
+input(type="imtcp" port="514" ruleset="aops_osinstall")
+```
+
+Allow TCP 514 only from the installation subnet. Replace the example CIDR and restart rsyslog.
+
+```bash
+firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="172.30.240.0/24" port protocol="tcp" port="514" accept'
+firewall-cmd --reload
+systemctl enable --now rsyslog
+systemctl restart rsyslog
+```
+
+Use `create` in `/etc/logrotate.d/aops-cobbler-osinstall` so rotation changes the inode and the reader can detect replacement.
+
+```text
+/var/log/osinstall/*.log {
+	weekly
+	rotate 4
+	maxsize 50M
+	missingok
+	notifempty
+	compress
+	create 0640 root root
+	sharedscripts
+	postrotate
+		/usr/bin/systemctl kill -s HUP rsyslog.service >/dev/null 2>&1 || true
+	endscript
+}
+```
+
+Update `/etc/aops/aops-cobbler.ini` and restart the service.
+
+```ini
+[host]
+os_install_log_dir = /var/log/osinstall/
+enable_install_log_view = true
+```
+
+```bash
+systemctl restart aops-cobbler
+```
+
+For containers, run rsyslog on the host. Add this read-only mount to the service in `container/docker-compose.yml`, set the same options in the container configuration and recreate the container.
+
+```yaml
+    volumes:
+      - /var/log/osinstall:/var/log/osinstall:ro
+```
+
+From a machine on the installation subnet, send a test message to the receiver (replace the example IP).
+
+```bash
+logger -n 172.30.240.2 -P 514 -T -t anaconda "aops-cobbler rsyslog test"
+```
+
+On the receiver, run `ls -la /var/log/osinstall/` and check the sender's file for the message. Then run a real PXE installation and verify that Anaconda messages reach `<host_name>-<host_id>.log`.
 
 ### Common file paths
 
@@ -238,7 +328,7 @@ Review these settings before deployment. See [conf/aops-cobbler.ini](./conf/aops
 ## Troubleshooting
 
 - If module imports fail or systemd reports that `cobbled` cannot be found, verify that the service uses the Python environment where you installed the dependencies. The startup script `/usr/bin/aops-cobbler` searches only `/usr/lib/python*/site-packages` for `cobbled`, so installing the package elsewhere causes startup to fail.
-- If database connections or queries fail, check the host, credentials, `engine_format` escaping, database name, and whether both `raw_host` and `installation_cleanup` exist.
+- If database connections or queries fail, check the host, credentials, `engine_format` escaping, database name, and whether `raw_host`, `installation_cleanup` and `installation_event` exist.
 - If directory permissions, ISO mounts, or PXE writes fail, check service user write permissions on the upload, script, log, and HTTP directories and on `/var/lib/tftpboot/pxelinux.cfg`, check disk space, and verify container privileges and mount permissions.
 - If Cobbler imports fail, check API credentials and confirm that Cobbler can read the `/mnt/` mount path passed by this service.
 

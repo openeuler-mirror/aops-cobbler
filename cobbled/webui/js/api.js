@@ -270,3 +270,15 @@ export function queryPowerStatus(hostIds) {
 export function controlPower(hostIds, action) {
     return result("controlPower", jsonBody({ host_list: hostIds.map(host_id => ({ host_id })), action }));
 }
+
+export function queryInstallProgress(hostId, { signal } = {}) {
+    return result("queryInstallProgress", { ...jsonBody({ host_id: hostId }), signal });
+}
+
+export function queryInstallLog({ host_id, expected_round_id, expected_file_token, offset, limit }, { signal } = {}) {
+    const payload = { host_id };
+    for (const [key, value] of Object.entries({ expected_round_id, expected_file_token, offset, limit })) {
+        if (value != null) payload[key] = value;
+    }
+    return result("queryInstallLog", { ...jsonBody(payload), signal });
+}

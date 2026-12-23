@@ -72,6 +72,7 @@ EXPECTED_SCHEMA = {
         "OS_INSTALLED_TIME": int,
         "RPM_SEARCH_TIMEOUT": int,
         "OS_INSTALL_LOG_DIR": str,
+        "ENABLE_INSTALL_LOG_VIEW": bool,
         "ENABLE_INSTALL_LOG_CHECK": bool,
         "INSTALL_LOG_STARTUP_TIMEOUT": int,
         "INSTALL_LOG_STALL_TIMEOUT": int,
@@ -280,6 +281,7 @@ class TestDefaultConfig(unittest.TestCase):
 
         self._assert_abs_path(host["OS_INSTALL_LOG_DIR"])
         self.assertEqual(host["OS_INSTALL_LOG_DIR"], "/var/log/osinstall/")
+        self.assertIs(host["ENABLE_INSTALL_LOG_VIEW"], False)
         self.assertIs(host["ENABLE_INSTALL_LOG_CHECK"], False)
         self.assertEqual(host["INSTALL_LOG_STARTUP_TIMEOUT"], 300)
         self.assertEqual(host["INSTALL_LOG_STALL_TIMEOUT"], 120)

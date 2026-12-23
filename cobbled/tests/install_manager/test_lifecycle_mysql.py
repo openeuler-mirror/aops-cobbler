@@ -13,7 +13,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import sessionmaker
 
-from cobbled.database.table import RawHost, InstallationCleanup
+from cobbled.database.table import RawHost, InstallationCleanup, InstallationEvent
 from cobbled.install_manager.lifecycle import InstallationLifecycle, InstallationConflict
 
 
@@ -78,6 +78,8 @@ class TestLifecycleMySQL(unittest.TestCase):
             """)
             _execute_sql_file(
                 connection, _PROJECT_ROOT / 'database/migrations/002-host-unique-identities.sql')
+            _execute_sql_file(
+                connection, _PROJECT_ROOT / 'database/migrations/004-installation-progress-events.sql')
             cls.deduped_rows = [
                 tuple(row) for row in connection.exec_driver_sql(
                     'SELECT host_id, bmc_ip, host_mac FROM raw_host')]
@@ -90,6 +92,7 @@ class TestLifecycleMySQL(unittest.TestCase):
 
     def setUp(self):
         with self.sessions() as session:
+            session.query(InstallationEvent).delete()
             session.query(InstallationCleanup).delete()
             session.query(RawHost).delete()
             session.add(RawHost(host_id='test', host_name='test', bmc_ip='192.0.2.1',
@@ -533,6 +536,7 @@ class TestLifecycleMySQLBehavior(behavior.TestInstallationLifecycle):
 
     def setUp(self):
         with type(self).sessions() as session:
+            session.query(InstallationEvent).delete()
             session.query(InstallationCleanup).delete()
             session.query(RawHost).delete()
             session.commit()

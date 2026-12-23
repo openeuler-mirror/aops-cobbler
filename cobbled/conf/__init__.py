@@ -28,6 +28,7 @@ from cobbled.conf.constant import ConfigCons
 
 MULTIPLICATION_EXPRESSION = re.compile(r"\d+(?:\s*\*\s*\d+)+")
 _NON_EMPTY_OPTIONS = {
+    ("host", "ENABLE_INSTALL_LOG_VIEW"),
     ("host", "ENABLE_INSTALL_LOG_CHECK"),
     ("host", "OS_INSTALLED_TIME"),
     ("host", "SCHEDULER_INTERVAL_TIME"),

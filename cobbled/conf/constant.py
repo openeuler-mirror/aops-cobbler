@@ -54,6 +54,8 @@ class RouteCons:
     AUTO_INSTALL = "/cobbler/autoInstall"
     CANCEL_INSTALL = "/cobbler/cancelInstall"
     NOTIFY = "/cobbler/notify"
+    QUERY_INSTALL_PROGRESS = "/cobbler/queryInstallProgress"
+    QUERY_INSTALL_LOG = "/cobbler/queryInstallLog"
     DOWNLOAD_LOG_FILE = "/cobbler/downloadLogFile"
 
     ADD_HOST = "/cobbler/addHost"

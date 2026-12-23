@@ -28,8 +28,10 @@ from flask import request, send_file
 from sqlalchemy.exc import SQLAlchemyError
 
 from cobbled.conf import configuration
-from cobbled.conf.constant import InstallCons
+from cobbled.conf.constant import HostCons, InstallCons
 from cobbled.database.host import HostProxy
+from cobbled.database.table import RawHost
+from cobbled.install_manager.progress import build_install_progress, read_install_log_chunk
 from cobbled.install_manager.lifecycle import InstallationConflict, InstallationLifecycle
 from cobbled.install_manager.power import IPMIPower
 from cobbled.install_manager.timeout import (
@@ -316,7 +318,8 @@ def _check_installation_status(host_proxy):
                 continue
             try:
                 changed = lifecycle.finish(
-                    host_id, round_id, succeeded=False, expected_started_at=raw_started_at)
+                    host_id, round_id, succeeded=False, expected_started_at=raw_started_at,
+                    reason=decision.reason)
             except InstallationConflict:
                 continue
             except SQLAlchemyError:
@@ -345,6 +348,47 @@ def _check_installation_status(host_proxy):
             break
 
     LOGGER.info("end to execute scheduled tasks to check if the os has failed to install.")
+
+
+class QueryInstallProgress(JsonObjectResource):
+    allowed_params = set()
+    success_message = "Query install progress successfully."
+
+    def post(self):
+        params = request.json.copy()
+        host_id = params.pop("host_id", None)
+        error = HostChecker.check_host_id(host_id)
+        if error:
+            return error
+        if params.keys() - self.allowed_params:
+            return ResUtil.failed("请求参数无效")
+        host_id = HostChecker.normalize_host_id(host_id)
+        try:
+            with HostProxy() as proxy:
+                host = proxy.session.query(RawHost).filter_by(host_id=host_id).one_or_none()
+                if host is None:
+                    return ResUtil.failed(HostCons.CHECK_HOST_EXITS_TIPS)
+                settings = configuration.host
+                data = self.query(proxy.session, host, settings.get("OS_INSTALL_LOG_DIR"),
+                                  settings.get("ENABLE_INSTALL_LOG_VIEW", False), params)
+                return ResUtil.success(self.success_message, data)
+        except ValueError as error:
+            return ResUtil.failed(str(error))
+        except SQLAlchemyError:
+            return ResUtil.success_or_failed(500, HostCons.QUERY_HOST_FAILED_TIPS)
+
+    @staticmethod
+    def query(session, host, log_dir, enabled, params):
+        return build_install_progress(session, host, log_dir, enabled)
+
+
+class QueryInstallLog(QueryInstallProgress):
+    allowed_params = {"expected_round_id", "expected_file_token", "offset", "limit"}
+    success_message = "Query install log successfully."
+
+    @staticmethod
+    def query(session, host, log_dir, enabled, params):
+        return read_install_log_chunk(host, log_dir, enabled, **params)
 
 
 class GetInstallLogFile(JsonObjectResource):

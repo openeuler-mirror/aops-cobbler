@@ -25,7 +25,7 @@
 > [!IMPORTANT]
 > 本服务的响应结构随接口类型而不同，调用方不可假设所有接口都返回 `{"code", "msg", "data"}`。
 
-1. **标准 JSON 包裹格式**（绝大多数写接口、`queryHosts`、`autoInstall`、`cancelInstall`、`notify`、`queryPowerStatus`、`controlPower`、`health`）：
+1. **标准 JSON 包裹格式**（绝大多数写接口、`queryHosts`、`queryInstallProgress`、`queryInstallLog`、`autoInstall`、`cancelInstall`、`notify`、`queryPowerStatus`、`controlPower`、`health`）：
    - HTTP 状态码与响应体中的 `code` 字段保持一致（`200` / `400` / `500` / `503`）。
    - 成功/失败结构：`{"code": <int>, "msg": "<str>"}`，部分接口附带 `"data"` 字段：`{"code": <int>, "msg": "<str>", "data": ...}`。
    - **注意**：若服务启动前置门禁（AES 密钥或 `host_id` 规范化检查）未通过，任意 API 请求都会被拦截并返回 HTTP `503`：`{"code": 503, "msg": "Service prerequisites are not satisfied."}`。
@@ -96,6 +96,8 @@
 | 自动装机 | `POST` | `/cobbler/autoInstall` | `application/json` | 标准 JSON（部分成功） | 为一批主机发起自动装机 |
 | 自动装机 | `POST` | `/cobbler/cancelInstall` | `application/json` | 标准 JSON（部分成功） | 批量取消/强制终止装机中主机 |
 | 自动装机 | `POST` | `/cobbler/notify` | `application/json` | 标准 JSON | 接收装机完成/失败回调通知 |
+| 自动装机 | `POST` | `/cobbler/queryInstallProgress` | `application/json` | 标准 JSON | 查询装机阶段与日志状态 |
+| 自动装机 | `POST` | `/cobbler/queryInstallLog` | `application/json` | 标准 JSON | 按字节偏移增量读取本轮日志 |
 | 自动装机 | `POST` | `/cobbler/downloadLogFile` | `application/json` | ZIP 文件流 / JSON | 打包下载单台主机的安装日志 |
 | 电源管理 | `POST` | `/cobbler/queryPowerStatus` | `application/json` | 标准 JSON（逐机结果） | 主动探测 BMC 连通性并查询实时电源状态 |
 | 电源管理 | `POST` | `/cobbler/controlPower` | `application/json` | 标准 JSON（逐机结果） | 对整批主机执行同一 IPMI 电源控制动作 |
@@ -643,6 +645,167 @@ curl --fail-with-body -X POST -H "Content-Type: application/json" \
 ```
 
 ---
+
+#### 20.1 查询装机阶段进度：`POST /cobbler/queryInstallProgress`
+
+**请求体：**
+
+```json
+{
+  "host_id": "550e8400-e29b-41d4-a716-446655440000"
+}
+```
+
+- `host_id` 必填，传入主机 UUID，服务端校验并归一化。
+
+**响应体（200）：**
+
+```json
+{
+  "code": 200,
+  "msg": "Query install progress successfully.",
+  "data": {
+    "host_id": "550e8400-e29b-41d4-a716-446655440000",
+    "host_name": "server-01",
+    "status": 3,
+    "installation_round": "b3e7c2b0-4f7c-4f9e-9c12-1b8f0a2c3d4e",
+    "installation_started_at": "2026-12-22 14:00:10",
+    "elapsed_seconds": 382,
+    "log_view_enabled": true,
+    "current_phase_hint": "等待完成回调",
+    "stages": [
+      {
+        "stage": "params_validated",
+        "label": "装机参数校验完成",
+        "state": "done",
+        "timestamp": "2026-12-22 14:00:01",
+        "message": ""
+      },
+      {
+        "stage": "bmc_connected",
+        "label": "BMC 连接成功",
+        "state": "done",
+        "timestamp": "2026-12-22 14:00:03",
+        "message": ""
+      },
+      {
+        "stage": "cobbler_system_created",
+        "label": "Cobbler System 创建完成",
+        "state": "done",
+        "timestamp": "2026-12-22 14:00:05",
+        "message": ""
+      },
+      {
+        "stage": "dhcp_synced",
+        "label": "DHCP 同步完成",
+        "state": "done",
+        "timestamp": "2026-12-22 14:00:08",
+        "message": ""
+      },
+      {
+        "stage": "pxe_reboot_sent",
+        "label": "PXE 重启指令已下发",
+        "state": "done",
+        "timestamp": "2026-12-22 14:00:10",
+        "message": ""
+      },
+      {
+        "stage": "install_finished",
+        "label": "等待完成回调",
+        "state": "active",
+        "timestamp": null,
+        "message": ""
+      },
+      {
+        "stage": "cleanup_completed",
+        "label": "清理装机配置",
+        "state": "pending",
+        "timestamp": null,
+        "message": ""
+      }
+    ],
+    "cleanup": {
+      "state": "none",
+      "failures": 0,
+      "next_attempt_at": null,
+      "last_error": null
+    },
+    "log_meta": {
+      "state": "active",
+      "last_modified": "2026-12-22 14:06:32",
+      "file_size": 184320
+    }
+  }
+}
+```
+
+**响应字段**
+
+- `host_id`、`host_name` 标识主机，`status` 沿用主机状态枚举。`installation_round` 为当前或最近轮次 UUID，`installation_started_at` 为启动时间，`elapsed_seconds` 为耗时秒数。
+- `current_phase_hint` 为阶段提示。按顺序展示 `stages`，每项包含阶段标识 `stage`、名称 `label`、状态 `state`、时间 `timestamp` 和说明或失败原因 `message`。
+- `cleanup` 包含清理状态、失败次数、下次尝试时间和最近错误。装机结束后若仍为 `pending`，每 5 秒刷新进度直至清理完成。
+- `log_view_enabled` 控制是否允许增量读取，独立于日志超时检查。`log_meta` 提供日志状态、最后修改时间和文件大小（字节）。
+
+- `stages[].state` 取值为 `done`、`skipped`、`active`、`pending` 或 `failed`。
+- `log_meta.state` 取值及含义如下：
+  - `disabled`：`ENABLE_INSTALL_LOG_VIEW` 为 `False`，后端不探测日志磁盘。
+  - `not_started`：存在装机轮次但 `installation_started_at is None`（准备中或准备期失败），或主机从未装机。
+  - `waiting`：开关已开启且本轮已启动，但日志文件不存在，或文件未替换且 `file_size <= effective_start`。
+  - `stale`：开关已开启且处于装机中（`status == 3`），文件存在但 `mtime < installation_started_at`（仅为上一轮旧日志）。
+  - `active`：开关已开启，且本轮已产生新日志（`mtime >= installation_started_at` 且存在本轮内容）。
+  - `error`：日志目录不可读、目标文件为非普通文件（含符号链接/FIFO）或打开异常。
+- 当主机从未发起过装机（`installation_round` 为空且无事件记录）时，`stages` 返回空数组，`elapsed_seconds` 返回 `null`。
+
+#### 20.2 增量读取装机日志：`POST /cobbler/queryInstallLog`
+
+**请求体：**
+
+```json
+{
+  "host_id": "550e8400-e29b-41d4-a716-446655440000",
+  "expected_round_id": "b3e7c2b0-4f7c-4f9e-9c12-1b8f0a2c3d4e",
+  "expected_file_token": "64768:1048576",
+  "offset": 184320,
+  "limit": 65536
+}
+```
+
+- `host_id` 必填，后端查库获取 `installation_round`、`installation_started_at`、`installation_log_basename`、`installation_log_start_offset`、`installation_log_file_id`，不接受客户端传文件名。
+- `expected_round_id` 可选，UUID 字符串。当客户端已绑定当前轮次时必传；若与数据库当前 `installation_round` 不一致，后端直接返回 `round_mismatch = true` 与最新 `installation_round`，不返回旧/新混合内容。
+- `expected_file_token` 可选，上次响应返回的 `file_token`（`<st_dev>:<st_ino>`），用于检测日志轮转替换。
+- `offset` 可选，非负整数。首次打开详情页可不传（`null`）。
+- `limit` 可选，整数，默认值 `65536`（64 KB），下限 `4` 字节，上限 `262144`（256 KB）。
+
+**响应体（200）：**
+
+```json
+{
+  "code": 200,
+  "msg": "Query install log successfully.",
+  "data": {
+    "installation_round": "b3e7c2b0-4f7c-4f9e-9c12-1b8f0a2c3d4e",
+    "round_mismatch": false,
+    "log_view_enabled": true,
+    "log_state": "active",
+    "file_token": "64768:1048576",
+    "content": "14:06:29 Installing kernel...\n14:06:30 Installing systemd...\n",
+    "offset": 184320,
+    "next_offset": 184382,
+    "file_size": 184382,
+    "has_more": false,
+    "truncated": false,
+    "last_modified": "2026-12-22 14:06:32",
+    "error_message": ""
+  }
+}
+```
+
+**增量读取规则**
+
+- 首次只传 `host_id` 和已知的 `expected_round_id`，默认读取本轮末尾最多 65536 字节。响应中 `offset` 为实际起点，`file_size` 为文件字节数，`last_modified` 为最后修改时间。任何偏移均不能越过本轮起点读取旧日志。
+- `content` 为 UTF-8 文本。下次原样回传 `file_token` 和 `next_offset` 到 `expected_file_token` 和 `offset`。末尾未完整写入的字符留待下次读取，请勿按字符数推算偏移。装机结束后若 `has_more` 为真，继续补读至尾部。
+- `installation_round` 为服务端轮次。若 `round_mismatch` 为真，响应不含日志内容。若文件被替换或偏移超出文件大小，`truncated` 为真并重新尾读。两种情况下均应清空旧显示和游标，确认轮次后重新开始读取。
+- `log_state` 含义同进度接口的 `log_meta.state`。关闭查看时返回 HTTP 200、`log_view_enabled=false`、`disabled` 和空内容，不访问日志文件，也不影响 ZIP 下载。`not_started`、`waiting`、`stale` 均无可读内容。`error` 时查看 `error_message`，检查目录权限后手动重试。
 
 ### 六、健康检查与自检
 
