@@ -103,6 +103,18 @@ class TestAddKickstart(KickstartTestBase):
         mock_run.assert_called_once()
         self.assertFalse(os.path.exists(self._ks_path(KS_NAME)))
 
+    @patch("cobbled.ks_manager.view.subprocess.run", side_effect=FileNotFoundError("ksvalidator"))
+    def test_add_kickstart_reports_missing_ksvalidator(self, mock_run):
+        """Missing ksvalidator returns a validation error instead of HTTP 500."""
+        with APP.test_request_context(json={"ks_name": KS_NAME, "ks_content": KS_CONTENT}):
+            result = AddKickstart().post()
+
+        self.assertEqual(result.status_code, 400)
+        self.assertEqual(
+            result.get_json(),
+            {"code": 400, "msg": KsCons.CHECK_KS_VALIDATOR_MISSING_TIPS})
+        self.assertFalse(os.path.exists(self._ks_path(KS_NAME)))
+
 
 class TestUpdateKickstart(KickstartTestBase):
     """Tests for UpdateKickstart post method."""
