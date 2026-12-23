@@ -32,8 +32,9 @@ try:
     from gevent import monkey, pywsgi
 
     monkey.patch_all(ssl=False)
-except:
-    pass
+except Exception as error:
+    pywsgi = None
+    LOGGER.warning("gevent unavailable (%s); using stdlib wsgiref for direct execution", error)
 
 # URLS 会拉入所有视图及数据库模块；放在 monkey patch 之后，确保 gevent 能接管驱动 I/O。
 from cobbled.url import URLS  # noqa: E402
@@ -131,9 +132,18 @@ app.apscheduler = scheduler
 ensure_production_aes_key()
 scheduler.start()
 
-if __name__ == "__main__":
-    enforce_startup_gates()
-    server = pywsgi.WSGIServer((configuration.cobbler_client.get('IP'), configuration.cobbler_client.get('PORT')),
-                               app, log=app.logger)
+def _serve_forever():
+    """Serve the app with gevent when available, otherwise stdlib wsgiref."""
+    address = (configuration.cobbler_client.get('IP'), configuration.cobbler_client.get('PORT'))
+    if pywsgi is not None:
+        server = pywsgi.WSGIServer(address, app, log=app.logger)
+    else:
+        from wsgiref.simple_server import make_server
+        server = make_server(address[0], address[1], app)
     LOGGER.info("aops-cobbler server Successfully started")
     server.serve_forever()
+
+
+if __name__ == "__main__":
+    enforce_startup_gates()
+    _serve_forever()
