@@ -17,6 +17,7 @@ import unittest
 from datetime import datetime
 from unittest.mock import patch, MagicMock
 
+from cryptography.fernet import Fernet
 from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import QueuePool
@@ -121,6 +122,9 @@ class TestHostProxyCRUD(unittest.TestCase):
     """HostProxy data operations against an in-memory sqlite database."""
 
     def setUp(self):
+        cipher = patch("cobbled.util.aes_util._cipher_suite", Fernet(Fernet.generate_key()))
+        cipher.start()
+        self.addCleanup(cipher.stop)
         self.original_engine = MysqlProxy.engine
         self.engine = create_engine(
             "sqlite://",
@@ -341,6 +345,36 @@ class TestHostProxyCRUD(unittest.TestCase):
         self.assertEqual(data["host_infos"], [])
         self.assertEqual(data["total_count"], 1)
         self.assertEqual(data["total_page"], 1)
+
+    def test_precheck_snapshot_matches_either_identifier_without_writes(self):
+        self.proxy.session.add_all([RawHost(**self.make_host_data(i, host_ip=ip))
+                                    for i, ip in enumerate((None, "", HOST_IP, HOST_IP))])
+        self.proxy.session.add(InstallationCleanup(
+            host_id=self.host_id_of(2), round_id="r", system_name="s", state="pending"))
+        self.proxy.session.commit()
+        session = self.proxy.session
+        with patch.object(session, "commit") as commit, patch.object(
+                session, "query", wraps=session.query) as query:
+            self.assertEqual(self.proxy.query_hosts_with_cleanup([], []), (True, ([], {})))
+            query.assert_not_called()
+            ok, (hosts, tasks) = self.proxy.query_hosts_with_cleanup({"192.0.2.1"}, {self.host_id_of(2)})
+            self.assertTrue(ok)
+            self.assertCountEqual([host.host_id for host in hosts], [self.host_id_of(1), self.host_id_of(2)])
+            self.assertEqual(tasks[self.host_id_of(2)].state, "pending")
+            self.assertEqual(query.call_count, 2)
+            ok, rows = self.proxy.query_occupied_host_ips()
+            self.assertTrue(ok)
+            self.assertCountEqual(rows, [(self.host_id_of(i), HOST_IP) for i in (2, 3)])
+            self.assertEqual(query.call_count, 3)
+            commit.assert_not_called()
+
+    def test_precheck_snapshot_query_errors_roll_back(self):
+        session = self.proxy.session
+        with patch.object(session, "query", side_effect=SQLAlchemyError()), patch.object(
+                session, "rollback") as rollback:
+            self.assertEqual(self.proxy.query_hosts_with_cleanup({BMC_IP}, []), (False, ([], {})))
+            self.assertEqual(self.proxy.query_occupied_host_ips(), (False, []))
+            self.assertEqual(rollback.call_count, 2)
 
     def test_query_host_by_bmc_ip(self):
         self.proxy.insert(RawHost, self.make_host_data(index=1))

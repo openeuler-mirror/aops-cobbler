@@ -51,6 +51,7 @@ class RouteCons:
     UPDATE_KICKSTART = "/cobbler/updateKickstart"
     DELETE_KICKSTART = "/cobbler/deleteKickstart"
 
+    PRECHECK_INSTALL = "/cobbler/precheckInstall"
     AUTO_INSTALL = "/cobbler/autoInstall"
     CANCEL_INSTALL = "/cobbler/cancelInstall"
     NOTIFY = "/cobbler/notify"
@@ -149,6 +150,18 @@ class KsCons:
 
 
 class InstallCons:
+    PRECHECK_MAX_CONCURRENCY = 2
+    PRECHECK_BMC_WORKERS = 5
+    PRECHECK_BATCH_BUDGET_SECONDS = 30.0
+    PRECHECK_BMC_SINGLE_TIMEOUT = 5.0
+    PRECHECK_COBBLER_TIMEOUT = 10.0
+    PRECHECK_RPM_BUDGET_SECONDS = 15.0
+    PRECHECK_BUSY_TIPS = "并发预检已达上限，请稍后重试"
+    PRECHECK_DATABASE_ERROR_TIPS = "查询预检主机信息失败"
+    PRECHECK_BMC_FAILED_TIPS = "BMC 连通性探测失败或凭据无效"
+    PRECHECK_DEADLINE_TIPS = "预检剩余时间不足，已跳过探测"
+    PRECHECK_SUCCESS_TIPS = "预检完成"
+
     CHECK_LOG_FILE_EXITS_TIPS = "The os install log file not exists."
     CHECK_LOG_FILE_NAME_TIPS = "The log file name can not be none."
     CHECK_RPM_EXITS_TIPS = "The rpm not exists: "

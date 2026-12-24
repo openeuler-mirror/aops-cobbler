@@ -42,6 +42,7 @@ SPECIFIC_URLS = {
     ],
     "AUTO_INSTALL_URLS": [
         (auto_install_view.AutoInstall, RouteCons.AUTO_INSTALL),
+        (auto_install_view.PrecheckInstall, RouteCons.PRECHECK_INSTALL),
         (auto_install_view.CancelInstall, RouteCons.CANCEL_INSTALL),
         (auto_install_view.Notify, RouteCons.NOTIFY),
         (auto_install_view.QueryInstallProgress, RouteCons.QUERY_INSTALL_PROGRESS),

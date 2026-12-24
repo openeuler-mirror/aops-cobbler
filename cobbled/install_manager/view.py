@@ -34,6 +34,11 @@ from cobbled.database.table import RawHost
 from cobbled.install_manager.progress import build_install_progress, read_install_log_chunk
 from cobbled.install_manager.lifecycle import InstallationConflict, InstallationLifecycle
 from cobbled.install_manager.power import IPMIPower
+from cobbled.install_manager.precheck import (
+    PrecheckConcurrencyLimitError,
+    PrecheckDatabaseError,
+    PrecheckInstallWorkflow,
+)
 from cobbled.install_manager.timeout import (
     InstallTimeoutPolicy,
     check_install_log_dir,
@@ -55,6 +60,7 @@ from cobbled.util.validate_util import (
     ISOChecker,
     KsChecker,
     ScriptChecker,
+    _is_valid_ipv4,
 )
 
 # 从配置文件里获取ks文件保存地址
@@ -77,75 +83,130 @@ gateway = configuration.host.get("GATEWAY", "")
 HOST_SCHEDULER_BATCH_SIZE = 100
 
 
+_INSTALL_FIELDS = {
+    "host_list", "iso_name", "arch", "ks_name", "script_name", "install_rpm", "gateway", "reuse_host_ip",
+}
+_INSTALL_HOST_FIELDS = {"bmc_ip", "host_id", "host_ip"}
+
+
+def _parse_install_request(payload, *, strict_fields=False):
+    """Return workflow arguments and an optional HTTP validation error."""
+    if strict_fields and payload.keys() - _INSTALL_FIELDS:
+        return None, ResUtil.failed("请求包含未知字段")
+
+    params = {key: payload.get(key) for key in _INSTALL_FIELDS}
+    error = (
+        ISOChecker.check_iso_name(params["iso_name"])
+        or ISOChecker.check_iso_arch(params["arch"])
+        or KsChecker.check_ks_name(params["ks_name"])
+        or InstallChecker.check_host_list(params["host_list"])
+        or InstallChecker.check_reuse_host_ip(params["reuse_host_ip"])
+    )
+    if not error and params["script_name"] not in (None, ""):
+        error = ScriptChecker.check_script_name(params["script_name"])
+    if not error:
+        error = InstallChecker.check_install_rpm(params["install_rpm"])
+    if error:
+        return None, error
+
+    requested_gateway = params["gateway"]
+    if requested_gateway is not None and (
+        not isinstance(requested_gateway, str)
+        or (requested_gateway != "" and not _is_valid_ipv4(requested_gateway))
+    ):
+        return None, ResUtil.failed("gateway 必须为空或合法 IPv4 地址")
+
+    hosts = []
+    seen_bmc_ips = set()
+    seen_host_ids = set()
+    for item in params["host_list"]:
+        host = item.copy()
+        if strict_fields:
+            if host.keys() - _INSTALL_HOST_FIELDS:
+                return None, ResUtil.failed("主机包含未知字段")
+            bmc_ip = host.get("bmc_ip")
+            error = HostChecker.check_bmc_ip(bmc_ip)
+            if error:
+                return None, error
+            if bmc_ip in seen_bmc_ips:
+                return None, ResUtil.failed("请求中存在重复的 bmc_ip")
+            seen_bmc_ips.add(bmc_ip)
+
+        host_id = host.get("host_id")
+        if host_id not in (None, ""):
+            error = HostChecker.check_host_id(host_id)
+            if error:
+                return None, error
+            host["host_id"] = HostChecker.normalize_host_id(host_id)
+            if strict_fields:
+                if host["host_id"] in seen_host_ids:
+                    return None, ResUtil.failed("请求中存在重复的 host_id")
+                seen_host_ids.add(host["host_id"])
+        hosts.append(host)
+
+    params["host_list"] = hosts
+    if params["reuse_host_ip"] is None:
+        params["reuse_host_ip"] = True
+    return params, None
+
+
+def _installation_settings():
+    return InstallationSettings(
+        ks_dir=ks_dir,
+        script_dir=script_dir,
+        client_ip=configuration.cobbler_client.get("IP"),
+        port=configuration.cobbler_client.get("PORT"),
+        subnet_mask=subnet_mask,
+        os_start_ip=os_start_ip,
+        os_end_ip=os_end_ip,
+        rpm_search_timeout=configuration.host.get("RPM_SEARCH_TIMEOUT", 30),
+        gateway=gateway,
+        check_bmc_connection=configuration.host.get("CHECK_BMC_CONNECTION", 1),
+        enable_install_log_check=bool(configuration.host.get("ENABLE_INSTALL_LOG_CHECK", False)),
+    )
+
+
 class AutoInstall(JsonObjectResource):
-    """
-    Interface for auto install os.
-    Restful API: POST
-    """
+    """Start OS installation."""
 
     def post(self):
-        # 1，获取请求参数
-        host_list = request.json.get("host_list")
-        ks_name = request.json.get("ks_name")
-        iso_name = request.json.get("iso_name")
-        arch = request.json.get("arch")
-        script_name = request.json.get("script_name")
-        install_rpm = request.json.get("install_rpm")
-        requested_gateway = request.json.get("gateway")
-        reuse_host_ip = request.json.get("reuse_host_ip")
-
-        # 2，基本校验
-        check_result = (
-            ISOChecker.check_iso_name(iso_name)
-            or ISOChecker.check_iso_arch(arch)
-            or KsChecker.check_ks_name(ks_name)
-            or InstallChecker.check_host_list(host_list)
-            or InstallChecker.check_reuse_host_ip(reuse_host_ip)
-        )
-        if check_result:
-            return check_result
-
-        if script_name is not None and script_name != "":
-            check_result = ScriptChecker.check_script_name(script_name)
-            if check_result:
-                return check_result
-
-        check_result = InstallChecker.check_install_rpm(install_rpm)
-        if check_result:
-            return check_result
-
-        # 与 CancelInstall 保持一致：请求里带的 host_id 同样先校验再归一化。
-        for host in host_list:
-            host_id = host.get("host_id")
-            if host_id in (None, ""):
-                continue
-            check_result = HostChecker.check_host_id(host_id)
-            if check_result:
-                return check_result
-            host["host_id"] = HostChecker.normalize_host_id(host_id)
-
+        params, error = _parse_install_request(request.json, strict_fields=False)
+        if error:
+            return error
         workflow = InstallationWorkflow(
-            InstallationSettings(
-                ks_dir=ks_dir,
-                script_dir=script_dir,
-                client_ip=configuration.cobbler_client.get("IP"),
-                port=configuration.cobbler_client.get("PORT"),
-                subnet_mask=subnet_mask,
-                os_start_ip=os_start_ip,
-                os_end_ip=os_end_ip,
-                rpm_search_timeout=configuration.host.get("RPM_SEARCH_TIMEOUT", 30),
-                gateway=gateway,
-            ),
-            connect_cobbler=lambda: RemoteServer(timeout=30).get_remote_server(),
+            _installation_settings(),
+            connect_cobbler=lambda timeout=30: RemoteServer(timeout=timeout).get_remote_server(),
             host_store=HostProxy,
             power=IPMIPower(),
         )
-        result = workflow.run(
-            host_list=host_list, ks_name=ks_name, iso_name=iso_name, arch=arch,
-            script_name=script_name, install_rpm=install_rpm, gateway=requested_gateway,
-            reuse_host_ip=True if reuse_host_ip is None else reuse_host_ip,
-        )
+        result = workflow.run(**params)
         return ResUtil.success_or_failed(result.code, result.msg, result.data)
+
+
+class PrecheckInstall(JsonObjectResource):
+    """Preview installation prerequisites without starting installation."""
+
+    def post(self):
+        params, error = _parse_install_request(request.json, strict_fields=True)
+        if error:
+            return error
+        try:
+            workflow = PrecheckInstallWorkflow(
+                _installation_settings(),
+                connect_cobbler=lambda timeout=InstallCons.PRECHECK_COBBLER_TIMEOUT: (
+                    RemoteServer(timeout=timeout).get_remote_server()
+                ),
+                host_store=HostProxy,
+            )
+            data = workflow.run(**params)
+            return ResUtil.success(InstallCons.PRECHECK_SUCCESS_TIPS, data)
+        except PrecheckConcurrencyLimitError as error:
+            return ResUtil.success_or_failed(503, error.message)
+        except PrecheckDatabaseError as error:
+            return ResUtil.success_or_failed(500, error.message)
+        except Exception as error:
+            LOGGER.error("Installation precheck failed (%s)", type(error).__name__)
+            return ResUtil.success_or_failed(500, "预检执行失败")
 
 
 class CancelInstall(JsonObjectResource):

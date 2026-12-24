@@ -63,6 +63,10 @@ class TestUrlModule(unittest.TestCase):
         routes = [route for _, route in SPECIFIC_URLS["AUTO_INSTALL_URLS"]]
         self.assertIn("/cobbler/cancelInstall", routes)
 
+    def test_precheck_install_route(self):
+        routes = [(view.__name__, path) for view, path in SPECIFIC_URLS["AUTO_INSTALL_URLS"]]
+        self.assertIn(("PrecheckInstall", "/cobbler/precheckInstall"), routes)
+
     def test_url_entries_are_tuples(self):
         """Test URL entries are (view_class, route) tuples."""
         for url_list in SPECIFIC_URLS.values():
