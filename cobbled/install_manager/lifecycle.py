@@ -236,7 +236,7 @@ class InstallationLifecycle:
         if host is None:
             raise InstallationConflict("主机不存在")
         self.finish(host.host_id, round_id, succeeded=succeeded, host_ip=host_ip,
-                    verify_source=not succeeded or bmc_ip is None)
+                    verify_source=True)
 
     def cancel(self, host_id, expected_round_id=None):
         """主动终止装机中主机：事务内置 status=4 并入队清理，返回主机快照。"""
