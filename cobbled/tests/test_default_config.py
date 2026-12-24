@@ -196,7 +196,7 @@ class TestDefaultConfig(unittest.TestCase):
         self.assertGreater(uwsgi["HARAKIRI"], 0)
         self.assertEqual(uwsgi["HARAKIRI"], 600)
         self.assertGreaterEqual(uwsgi["PROCESSES"], 1)
-        self.assertEqual(uwsgi["PROCESSES"], 2)
+        self.assertEqual(uwsgi["PROCESSES"], 1)
         self.assertGreaterEqual(uwsgi["GEVENT"], 1)
         self.assertEqual(uwsgi["GEVENT"], 100)
 
