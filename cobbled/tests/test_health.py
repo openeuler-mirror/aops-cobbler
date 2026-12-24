@@ -380,6 +380,20 @@ class TestHealthCheckEndpoint(unittest.TestCase):
             {"status": "degraded", "required": False, "available": False, "reason": "tool_not_found"},
         )
 
+    def test_bash_tool_check_reports_missing_bash(self):
+        """A missing bash is reported as a degraded, optional tool check."""
+        checker = self._make_checker(
+            which_func=lambda name: None if name == "bash" else "/usr/bin/" + name
+        )
+        with patch.object(health_view, "DEFAULT_HEALTH_CHECKER", checker):
+            resp = _build_test_app(_build_scheduler()).test_client().get("/cobbler/health")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.get_json()["data"]["status"], "degraded")
+        self.assertEqual(
+            resp.get_json()["data"]["checks"]["tools"]["items"]["bash"],
+            {"status": "degraded", "required": False, "available": False, "reason": "tool_not_found"},
+        )
+
     def test_scheduler_checks(self):
         cases = (
             ("not_initialized", None, "scheduler_not_initialized"),
