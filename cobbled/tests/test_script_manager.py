@@ -113,6 +113,24 @@ class TestUploadScript(unittest.TestCase):
             )
             self.assertFalse(os.path.exists(os.path.join(upload_dir, SCRIPT_NAME + ".sh")))
 
+    @patch("cobbled.script_manager.view.ScriptChecker")
+    @patch("cobbled.script_manager.view.subprocess")
+    def test_upload_script_reports_missing_bash(self, mock_subprocess, mock_checker):
+        """Missing bash returns a validation error instead of HTTP 500."""
+        mock_checker.check_script_name.return_value = None
+        mock_checker.check_script_file.return_value = None
+        mock_subprocess.run.side_effect = FileNotFoundError("bash")
+        with tempfile.TemporaryDirectory() as upload_dir, \
+                patch("cobbled.script_manager.view.upload_dir", upload_dir):
+            data = {"script_file": (io.BytesIO(SCRIPT_CONTENT.encode()), "test_script.sh"),
+                    "script_name": SCRIPT_NAME}
+            response = APP.test_client().post("/script", data=data, content_type="multipart/form-data")
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(
+                response.get_json(),
+                {"code": 400, "msg": ScriptCons.CHECK_SCRIPT_SYNTAX_TOOL_MISSING_TIPS})
+            self.assertFalse(os.path.exists(os.path.join(upload_dir, SCRIPT_NAME + ".sh")))
+
     @patch("cobbled.script_manager.view.max_content_length", 1024)
     @patch("cobbled.script_manager.view.ScriptChecker")
     @patch("cobbled.script_manager.view.subprocess")
