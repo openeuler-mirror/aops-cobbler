@@ -25,7 +25,7 @@
 > [!IMPORTANT]
 > 本服务的响应结构随接口类型而不同，调用方不可假设所有接口都返回 `{"code", "msg", "data"}`。
 
-1. **标准 JSON 包裹格式**（绝大多数写接口、`queryHosts`、`queryInstallProgress`、`queryInstallLog`、`autoInstall`、`cancelInstall`、`notify`、`queryPowerStatus`、`controlPower`、`health`）：
+1. **标准 JSON 包裹格式**（绝大多数写接口、`queryHosts`、`queryInstallProgress`、`queryInstallLog`、`precheckInstall`、`autoInstall`、`cancelInstall`、`notify`、`queryPowerStatus`、`controlPower`、`health`）：
    - HTTP 状态码与响应体中的 `code` 字段保持一致（`200` / `400` / `500` / `503`）。
    - 成功/失败结构：`{"code": <int>, "msg": "<str>"}`，部分接口附带 `"data"` 字段：`{"code": <int>, "msg": "<str>", "data": ...}`。
    - **注意**：若服务启动前置门禁（AES 密钥或 `host_id` 规范化检查）未通过，任意 API 请求都会被拦截并返回 HTTP `503`：`{"code": 503, "msg": "Service prerequisites are not satisfied."}`。
@@ -61,7 +61,7 @@
 
 | 字段 | 校验规则 | 补充说明 |
 | --- | --- | --- |
-| `host_id` / `installation_round` | 合法 UUID 字符串（`8-4-4-4-12` 十六进制格式） | 写入与操作接口（`addHost`、`batchAddHost`、`updateHost`、`deleteHost`、`autoInstall`、`cancelInstall`、`queryPowerStatus`、`controlPower`）会对 `host_id` 去除首尾空白并归一化为小写规范 UUID；`queryHosts` 仅对合法 UUID 归一化。`/cobbler/notify` 与 `/cobbler/cancelInstall` 的 `installation_round` 严格要求标准小写带连字符格式（`str(UUID(v)) == v`）。 |
+| `host_id` / `installation_round` | 合法 UUID 字符串（`8-4-4-4-12` 十六进制格式） | 写入与操作接口（`addHost`、`batchAddHost`、`updateHost`、`deleteHost`、`precheckInstall`、`autoInstall`、`cancelInstall`、`queryPowerStatus`、`controlPower`）会对 `host_id` 去除首尾空白并归一化为小写规范 UUID；`queryHosts` 仅对合法 UUID 归一化。`/cobbler/notify` 与 `/cobbler/cancelInstall` 的 `installation_round` 严格要求标准小写带连字符格式（`str(UUID(v)) == v`）。 |
 | `host_name` | 1–63 个字符；按 `.` 分段后每段仅含 `[A-Za-z0-9-]`，且每段首尾不得为 `-` | 与数据库 `raw_host.host_name` 列宽一致。 |
 | `host_mac` | 48 位 MAC 地址，冒号 `:` 或连字符 `-` 分隔 | 入库与查重时统一转为小写。 |
 | `bmc_ip` / `host_ip` / `gateway` | 点分十进制 IPv4 地址（不含 CIDR 掩码） | — |
@@ -93,6 +93,7 @@
 | 主机管理 | `POST` | `/cobbler/deleteHost` | `application/json` | 标准 JSON | 批量删除裸机 |
 | 主机管理 | `POST` | `/cobbler/queryHosts` | `application/json` | 标准 JSON（分页） | 分页查询裸机及清理状态 |
 | 主机管理 | `GET` | `/cobbler/getHostTemplateFile` | 无 | CSV 文件流 | 下载主机批量导入 CSV 模板 |
+| 装机前检查 | `POST` | `/cobbler/precheckInstall` | `application/json` | 标准 JSON | 只读检查共享配置、地址池和逐机装机条件 |
 | 自动装机 | `POST` | `/cobbler/autoInstall` | `application/json` | 标准 JSON（部分成功） | 为一批主机发起自动装机 |
 | 自动装机 | `POST` | `/cobbler/cancelInstall` | `application/json` | 标准 JSON（部分成功） | 批量取消/强制终止装机中主机 |
 | 自动装机 | `POST` | `/cobbler/notify` | `application/json` | 标准 JSON | 接收装机完成/失败回调通知 |
@@ -493,6 +494,97 @@ curl -s -X POST -H "Content-Type: application/json" \
 
 ### 五、自动装机、回调与日志
 
+#### 装机前检查：`POST /cobbler/precheckInstall`
+
+只读检查共享配置、主机状态、BMC 连通性及业务 IP 分配。预检不会预留地址、写入装机配置或重启主机。正式装机以 `autoInstall` 返回的逐机回执为准。
+
+**请求体**沿用下节 `autoInstall` 的字段类型、命名规则及默认值，并增加以下限制。
+
+- 顶层必填 `host_list`、`iso_name`、`arch`、`ks_name`，可选 `script_name`、`install_rpm`、`gateway`、`reuse_host_ip`。若提供 `gateway`，仅接受 `null`、空字符串或合法 IPv4 字符串。
+- `host_list` 包含 1–100 个对象。每项必填 `bmc_ip`，可选 `host_id`（UUID）和 `host_ip`（IPv4，留空自动选择）。同时提供两个标识时必须指向同一主机。
+- 顶层及主机对象均拒绝未知字段。批内 `bmc_ip`、归一化后的非空 `host_id`、非空显式 `host_ip` 各自必须唯一。
+
+```json
+{
+  "host_list": [
+    {
+      "host_id": "550e8400-e29b-41d4-a716-446655440000",
+      "bmc_ip": "172.30.240.11"
+    },
+    {
+      "host_id": "550e8400-e29b-41d4-a716-446655440001",
+      "bmc_ip": "172.30.240.12",
+      "host_ip": "192.168.1.120"
+    }
+  ],
+  "iso_name": "openEuler-24.03-LTS-SP4",
+  "arch": "x86_64",
+  "ks_name": "server-standard",
+  "script_name": "",
+  "install_rpm": "vim,tar",
+  "reuse_host_ip": true
+}
+```
+
+**响应**中 HTTP `200` 表示预检已完成。调用方应读取以下字段判断能否装机。
+
+- `shared_checks` 中任一项为 `failed` 时 `shared_ok=false`，整批禁止装机，仍返回可独立完成的单机检查。`passed`、`warning`、`skipped` 均不阻断。关闭日志活性检查或 BMC 探测会产生配置告警。
+- `ip_pool.available` 表示可用地址数。余量为零或不足时仅告警，耗尽时需要动态地址的主机返回 `NO_AVAILABLE_IP`。网络检查失败时 `ip_pool=null`，地址池检查跳过，进入地址分配阶段的主机返回 `NETWORK_CONFIG_INVALID`。
+- `hosts[].result` 为 `passed`、`failed` 或 `skipped`（批次时间不足）。`bmc_check` 为 `passed`、`failed`、`unknown` 或 `skipped`。`planned_host_ip` 的来源 `ip_source` 为 `explicit`（指定）、`reused`（复用）或 `pool`（地址池），未分配时两者均为 `null`。失败或跳过时查看 `reason_code` 与 `reason`。主机不存在或标识不匹配时仅回显请求标识，主机名和 MAC 留空。
+- 仅当 `shared_ok=true` 且所有主机通过时 `ready=true`。共享检查通过后可仅提交通过的主机。如果排除的主机指定了静态 IP，应将通过主机的地址池规划值显式填入 `host_ip`，避免重新分配时占用该静态 IP。
+
+格式、字段或重复值错误返回 HTTP `400`，进程内并发预检名额已满返回 `503`，数据库批量查询失败或内部异常返回 `500`。
+
+```json
+{
+  "code": 200,
+  "msg": "预检完成",
+  "data": {
+    "ready": false,
+    "shared_ok": true,
+    "summary": {"total": 2, "passed": 1, "failed": 1, "skipped": 0},
+    "shared_checks": [
+      {"key": "kickstart", "status": "passed", "message": "Kickstart 模板可读", "detail": null},
+      {"key": "script", "status": "skipped", "message": "未指定安装后自定义脚本", "detail": null},
+      {"key": "install_rpm", "status": "passed", "message": "额外软件包检查通过", "detail": {"checked": ["vim", "tar"], "missing": []}},
+      {"key": "iso_profile", "status": "passed", "message": "ISO 镜像及 Cobbler Profile 存在", "detail": {"distro_name": "openEuler-24.03-LTS-SP4-x86_64"}},
+      {"key": "network", "status": "passed", "message": "装机网段与网关配置有效", "detail": null},
+      {"key": "after_install_script", "status": "passed", "message": "安装完成回调脚本模板有效", "detail": null},
+      {"key": "pxe_dir", "status": "passed", "message": "PXE 配置目录可读写", "detail": null},
+      {"key": "ip_pool", "status": "passed", "message": "地址池可用 86 个 IP", "detail": null},
+      {"key": "install_log_check", "status": "warning", "message": "服务端未启用安装日志活性检查", "detail": null}
+    ],
+    "ip_pool": {"start_ip": "192.168.1.100", "end_ip": "192.168.1.200", "subnet_mask": "24", "gateway": "192.168.1.1", "total": 101, "occupied": 14, "reserved": 1, "available": 86},
+    "hosts": [
+      {
+        "host_id": "550e8400-e29b-41d4-a716-446655440000",
+        "host_name": "server-01",
+        "bmc_ip": "172.30.240.11",
+        "host_mac": "52:54:00:11:22:01",
+        "result": "passed",
+        "bmc_check": "passed",
+        "planned_host_ip": "192.168.1.101",
+        "ip_source": "pool",
+        "reason_code": null,
+        "reason": null
+      },
+      {
+        "host_id": "550e8400-e29b-41d4-a716-446655440001",
+        "host_name": "server-02",
+        "bmc_ip": "172.30.240.12",
+        "host_mac": "52:54:00:11:22:02",
+        "result": "failed",
+        "bmc_check": "failed",
+        "planned_host_ip": null,
+        "ip_source": null,
+        "reason_code": "BMC_UNREACHABLE",
+        "reason": "BMC 连通性探测失败或凭据无效"
+      }
+    ]
+  }
+}
+```
+
 #### 17. 发起自动装机：`POST /cobbler/autoInstall`
 
 为指定裸机列表准备 Kickstart 模板、Cobbler system 配置及 PXE 引导，并逐台通过 `ipmitool` 设置下次 PXE 启动后重启机器。
@@ -540,8 +632,6 @@ curl -s -X POST -H "Content-Type: application/json" \
       "result": "succeed",
       "reason": "",
       "installation_round": "38642f8d-e9c5-4357-b241-89e73ce1e510",
-      "bmc_user_name": "admin",
-      "bmc_passwd": "gAAAAAB...",
       "host_name": "node-01",
       "host_mac": "52:54:00:ab:cd:10"
     }

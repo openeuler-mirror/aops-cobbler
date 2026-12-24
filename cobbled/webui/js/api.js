@@ -3,7 +3,7 @@
  * @typedef {{host_name: string, host_mac: string, bmc_ip: string, bmc_user_name: string,
  *   bmc_passwd: string, host_ip?: string, host_id?: string, status?: number}} Host
  * @typedef {{ksName: string, ksContent: string}} Kickstart
- * @typedef {{bmc_ip: string, host_ip?: string}} InstallHost
+ * @typedef {{host_id?: string, bmc_ip: string, host_ip?: string}} InstallHost
  * @typedef {{host_id?: string, bmc_ip?: string, installation_round?: string}} CancelHost
  */
 
@@ -137,13 +137,21 @@ export function deleteHost(hostList) {
  * @param {{host_list: InstallHost[], iso_name: string, arch: string, ks_name: string,
  *   script_name?: string, install_rpm?: string, gateway?: string, reuse_host_ip?: boolean}} payload
  */
-export function autoInstall(payload) {
-    return result("autoInstall", jsonBody({
+function installBody(payload) {
+    return jsonBody({
         ...payload,
         iso_name: stripSuffix(payload.iso_name, ".iso"),
         ks_name: stripSuffix(payload.ks_name, ".ks"),
         script_name: stripSuffix(payload.script_name, ".sh"),
-    }));
+    });
+}
+
+export function autoInstall(payload) {
+    return result("autoInstall", installBody(payload));
+}
+
+export function precheckInstall(payload, { signal } = {}) {
+    return result("precheckInstall", { ...installBody(payload), signal });
 }
 
 /** @param {{host_list: CancelHost[], power_action?: "none"|"boot_disk"|"power_off"}} payload */

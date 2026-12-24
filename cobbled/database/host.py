@@ -294,6 +294,36 @@ class HostProxy(MysqlProxy):
         LOGGER.info("query hosts info succeed")
         return True, result
 
+    def query_hosts_with_cleanup(self, bmc_ips, host_ids):
+        """Fetch both identifiers and their cleanup state without taking locks."""
+        filters = []
+        if bmc_ips:
+            filters.append(RawHost.bmc_ip.in_(bmc_ips))
+        if host_ids:
+            filters.append(RawHost.host_id.in_(host_ids))
+        if not filters:
+            return True, ([], {})
+        try:
+            hosts = self.session.query(RawHost).filter(or_(*filters)).all()
+            if not hosts:
+                return True, ([], {})
+            tasks = self.session.query(InstallationCleanup).filter(
+                InstallationCleanup.host_id.in_([host.host_id for host in hosts])).all()
+            return True, (hosts, {task.host_id: task for task in tasks})
+        except SQLAlchemyError:
+            self.session.rollback()
+            return False, ([], {})
+
+    def query_occupied_host_ips(self):
+        """Keep every owner, including duplicate historical assignments."""
+        try:
+            rows = self.session.query(RawHost.host_id, RawHost.host_ip).filter(
+                RawHost.host_ip.isnot(None), RawHost.host_ip != "").all()
+            return True, [(host_id, ip) for host_id, ip in rows]
+        except SQLAlchemyError:
+            self.session.rollback()
+            return False, []
+
     def query_host_by_bmc_ip(self, bmc_ip: str):
         """
         Get host info from table by bmc ip

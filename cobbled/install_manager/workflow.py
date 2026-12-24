@@ -16,21 +16,23 @@ import inspect
 import ipaddress
 import os
 import re
-import shlex
 import subprocess
 from dataclasses import dataclass
 from typing import Optional, Union
 
-from cobbled.conf.constant import HostCons, InstallCons, KsCons, PowerCons, ScriptCons
+from cobbled.conf.constant import HostCons, InstallCons, PowerCons
 from cobbled.install_manager.configuration import CobblerInstallationConfiguration
 from cobbled.install_manager.lifecycle import (
     InstallationConflict,
     InstallationLifecycle,
 )
+from cobbled.install_manager.precheck import (
+    check_host_identity_and_state, escape_shell_for_cheetah, protect_literal_root_password_hashes,
+    render_after_os_installed_script, validate_shared_prerequisites, validate_static_host_ip,
+)
 from cobbled.install_manager.progress import StageEvent, upsert_installation_event
 from cobbled.log.log import LOGGER
 from cobbled.util.file_util import FileUtil
-from cobbled.util.validate_util import parse_install_rpms
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,8 @@ class InstallationSettings:
     gateway: str = ""
     pxe_config_dir: str = InstallCons.PXE_CONFIG_DIR
     after_install_script: str = "/opt/aops/script/after_os_installed.sh"
+    check_bmc_connection: int = 1
+    enable_install_log_check: bool = False
 
 
 @dataclass
@@ -85,103 +89,19 @@ class InstallationWorkflow:
         reserved = {}
 
         try:
-            # 3，检查ks文件是否存在
-            ks_full_path = os.path.join(self.settings.ks_dir, ks_name + ".ks")
-            if not os.path.exists(ks_full_path):
-                return InstallationResult.failed(KsCons.CHECK_KS_EXITS_TIPS)
-
-            # 4，如果脚本名称不为空，则校验脚本文件是否存在
-            if script_name:
-                script_root = os.path.realpath(self.settings.script_dir)
-                script_full_path = os.path.realpath(os.path.join(script_root, script_name + ".sh"))
-                # 符号链接解析后的路径也必须位于脚本目录内。
-                if os.path.commonpath([script_root, script_full_path]) != script_root:
-                    return InstallationResult.failed(ScriptCons.CHECK_SCRIPT_NAME_TIPS)
-                if not os.path.exists(script_full_path):
-                    return InstallationResult.failed(ScriptCons.CHECK_SCRIPT_EXITS_TIPS)
-
-            # 5，如果install_rpm不为空，则检查rpm包是否存在
-            rpm_list = parse_install_rpms(install_rpm)
-            if rpm_list is None:
-                return InstallationResult.failed(InstallCons.CHECK_RPM_NAME_TIPS)
-            if rpm_list:
-                for rpm in rpm_list:
-                    try:
-                        check_rpm_result = subprocess.run(
-                            ['yum', 'search', rpm], capture_output=True, text=True,
-                            timeout=self.settings.rpm_search_timeout)
-                    except subprocess.TimeoutExpired:
-                        LOGGER.exception("RPM package search timed out for %s", rpm)
-                        return InstallationResult.failed(InstallCons.CHECK_RPM_TIMEOUT_TIPS + rpm)
-                    except OSError:
-                        LOGGER.exception("Failed to run RPM package search for %s", rpm)
-                        return InstallationResult.failed(InstallCons.CHECK_RPM_RUN_TIPS + rpm)
-                    if check_rpm_result.returncode or 'No matches found' in check_rpm_result.stderr:
-                        return InstallationResult.failed(InstallCons.CHECK_RPM_EXITS_TIPS + rpm)
-
-            # 6，判断该镜像文件是否已经上传
-            distro_name = iso_name + "-" + arch
-            installation_config = CobblerInstallationConfiguration.for_image(
-                self.connect_cobbler, distro_name)
-            if installation_config is None:
-                LOGGER.error("The iso file not exists in remote cobbler server.")
-                return InstallationResult.failed(InstallCons.CHECK_ISO_EXITS_TIPS)
-
-            ks_content = protect_literal_root_password_hashes(
-                FileUtil.read_file_content(ks_full_path))
-
-            # 8，在ks文件中添加系统安装日志转发配置
-            client_ip = self.settings.client_ip
-            port = self.settings.port
-            ks_content += InstallCons.INSTALL_LOG_FORWARD_CMD.replace('ip_addr', client_ip)
-
-            # 读取操作系统安装完成以后需要执行的脚本:ipmitool等自定义rpm包的安装
-            # 在ks文件中添加调用通知接口内容，用于在操作系统安装完成后更新主机状态，否则aops-cobbler服务将无法知道操作系统是否已经安装完成
-            after_os_installed = FileUtil.read_file_content(self.settings.after_install_script)
-            selected_gateway = self.settings.gateway if gateway is None else gateway
-            try:
-                prefix = ipaddress.IPv4Network(
-                    "0.0.0.0/" + str(self.settings.subnet_mask)).prefixlen
-                network = ipaddress.IPv4Network(
-                    f"{self.settings.os_start_ip}/{prefix}", strict=False)
-                if not isinstance(selected_gateway, str):
-                    raise ValueError("网关必须是 IPv4 地址字符串")
-                if selected_gateway:
-                    address = ipaddress.IPv4Address(selected_gateway)
-                    selected_gateway = str(address)
-                    if address not in network or (network.num_addresses > 2 and address in (
-                            network.network_address, network.broadcast_address)):
-                        raise ValueError("网关不在装机网段的可用地址范围内")
-                    start = ipaddress.IPv4Address(self.settings.os_start_ip)
-                    end = ipaddress.IPv4Address(self.settings.os_end_ip)
-                    if start <= address <= end:
-                        raise ValueError("网关与装机 IP 分配范围冲突")
-            except ValueError as error:
-                return InstallationResult.failed(f"装机网络配置无效：{error}")
-
-            try:
-                normalized_client_ip = (
-                    str(ipaddress.IPv4Address(client_ip))
-                    if isinstance(client_ip, str) and client_ip
-                    else ""
-                )
-            except ValueError:
-                normalized_client_ip = ""
-            reserved_network_ips = {ip for ip in (selected_gateway, normalized_client_ip) if ip}
-
-            try:
-                after_os_installed = render_after_os_installed_script(
-                    after_os_installed, client_ip, port, prefix, install_rpm, selected_gateway)
-            except ValueError as error:
-                LOGGER.error("Failed to render after-install script %s: %s",
-                             self.settings.after_install_script, error)
-                return InstallationResult.failed(str(error))
-            ks_content = ks_content + "\n%post\n" + escape_shell_for_cheetah(after_os_installed) + "\n%end\n"
-
-            # 11，将自定义脚本内容添加到ks文件中
-            if script_name:
-                script_content = FileUtil.read_file_content(script_full_path)
-                ks_content = ks_content + "\n%post\n" + escape_shell_for_cheetah(script_content) + "\n%end\n"
+            shared = validate_shared_prerequisites(
+                self.settings, connect_cobbler=self.connect_cobbler, ks_name=ks_name,
+                iso_name=iso_name, arch=arch, script_name=script_name, install_rpm=install_rpm,
+                gateway=gateway, fail_fast=True, run_cmd=subprocess.run,
+                load_image=CobblerInstallationConfiguration.for_image, logger=LOGGER)
+            if not shared.ok:
+                return InstallationResult.failed(shared.checks[-1].message)
+            installation_config = shared.installation_config
+            ks_content = shared.ks_content
+            network = shared.network
+            selected_gateway = shared.selected_gateway
+            normalized_client_ip = shared.normalized_client_ip
+            reserved_network_ips = shared.reserved_network_ips
 
             with self.host_store() as host_proxy:
                 lifecycle = self.lifecycle_factory(host_proxy.session)
@@ -194,17 +114,29 @@ class InstallationWorkflow:
                 pool_reserved_ips = reserved_network_ips | explicit_batch_ips
                 prepared_hosts = []
                 configuration_ready = False
-                for host in host_list:
+                for item in host_list:
+                    host = {key: item[key] for key in ("bmc_ip", "host_id", "host_ip") if key in item}
                     host["result"] = "failed"
                     result_list.append(host)
 
                     # 15，检查当前bmc_ip是否存在
                     query_result, hosts = host_proxy.query_host_by_bmc_ip(host.get("bmc_ip"))
-                    if not query_result or not hosts:
-                        host["reason"] = HostCons.CHECK_HOST_EXITS_TIPS
+                    db_host = hosts[0] if query_result and hosts else None
+                    requested_id = host.get("host_id")
+                    matched = None
+                    if requested_id and (db_host is None or db_host.host_id != requested_id):
+                        ok, matches = host_proxy.query_host_by_host_id(requested_id)
+                        if not ok:
+                            host["reason"] = HostCons.QUERY_HOST_FAILED_TIPS
+                            continue
+                        matched = matches[0] if matches else None
+                    reason_code, reason = check_host_identity_and_state(
+                        db_host, None, requested_host_id=requested_id, matched_by_id_host=matched)
+                    # State is checked under lock by lifecycle.begin().
+                    if reason_code in ("HOST_NOT_FOUND", "HOST_IDENTIFIER_MISMATCH"):
+                        host["reason"] = reason
                         continue
 
-                    db_host = hosts[0]
                     previous_host_ip = getattr(db_host, "host_ip", None) or None
 
                     # 16，分配或校验主机IP
@@ -227,11 +159,11 @@ class InstallationWorkflow:
                         continue
 
                     # 17，校验bmc联通性
-                    host["bmc_user_name"] = db_host.bmc_user_name
-                    host["bmc_passwd"] = db_host.bmc_passwd
                     host["host_name"] = db_host.host_name
                     host["host_mac"] = db_host.host_mac
-                    check_result = self.power.check_connection(host)
+                    power_target = dict(host, bmc_user_name=db_host.bmc_user_name,
+                                        bmc_passwd=db_host.bmc_passwd)
+                    check_result = self.power.check_connection(power_target)
                     if check_result:
                         host["reason"] = check_result
                         continue
@@ -274,7 +206,7 @@ class InstallationWorkflow:
                         continue
 
                     host_ip_list.append(host_ip)
-                    prepared_hosts.append((host, db_host.host_id, host_ip, previous_host_ip))
+                    prepared_hosts.append((host, db_host.host_id, host_ip, previous_host_ip, power_target))
 
                 if not prepared_hosts:
                     return InstallationResult(code, msg, result_list)
@@ -284,7 +216,7 @@ class InstallationWorkflow:
                     update_pxe_config_files(self.settings.pxe_config_dir)
                 except (OSError, UnicodeError):
                     LOGGER.exception(InstallCons.MODIFY_PXE_LINUX_DEFAULT_TIPS)
-                    for host, _, _, _ in prepared_hosts:
+                    for host, _, _, _, _ in prepared_hosts:
                         host["reason"] = InstallCons.MODIFY_PXE_LINUX_DEFAULT_TIPS
                     for host_id, round_id in reserved.items():
                         lifecycle.finish(host_id, round_id, succeeded=False,
@@ -292,7 +224,7 @@ class InstallationWorkflow:
                     reserved.clear()
                     return InstallationResult.failed(InstallCons.MODIFY_PXE_LINUX_DEFAULT_TIPS, result_list)
 
-                for host, host_id, host_ip, previous_host_ip in prepared_hosts:
+                for host, host_id, host_ip, previous_host_ip, power_target in prepared_hosts:
                     round_id = reserved[host_id]
                     try:
                         lifecycle.prepare_start(host_id, round_id, host_ip)
@@ -315,7 +247,7 @@ class InstallationWorkflow:
                     active_commit_failed = False
                     try:
                         with lifecycle.active(host_id, round_id):
-                            start_failed = bool(self.power.start(host))
+                            start_failed = bool(self.power.start(power_target))
                             power_started = not start_failed
                             if power_started:
                                 lifecycle.record(host_id, round_id, "pxe_reboot_sent")
@@ -531,50 +463,6 @@ class CancelInstallationWorkflow:
 
 _LEGACY_PXE_VALUE_ARGUMENT = re.compile(r"(?<!\S)(ks|repo)=")
 _LEGACY_PXE_FLAG_ARGUMENT = re.compile(r"(?<!\S)kssendmac(?=\s|$)")
-_ROOTPW_COMMAND = re.compile(r"^\s*rootpw(?=\s|$)")
-_ISCRYPTED_OPTION = re.compile(r"(?<!\S)--iscrypted(?=\s|$)")
-_LITERAL_CRYPT_PREFIX = re.compile(r"(?<!\\)\$[A-Za-z0-9][A-Za-z0-9-]*\$")
-_KICKSTART_SECTION = re.compile(
-    r"^%(?:pre|pre-install|post|packages|addon|anaconda|onerror|traceback)(?=\s|$)")
-_KICKSTART_SECTION_END = re.compile(r"^%end(?=\s|$)")
-
-
-def protect_literal_root_password_hashes(kickstart):
-    """Keep literal crypt hashes in rootpw from becoming Cheetah variables.
-
-    A Cobbler variable such as $default_password_crypted has no second dollar
-    delimiter and remains available for rendering. Already escaped hashes and
-    existing raw blocks are left as their authors wrote them.
-    """
-    output = []
-    in_raw_block = False
-    in_kickstart_section = False
-    for line in kickstart.splitlines(keepends=True):
-        stripped = line.lstrip()
-        if stripped.strip() == "#raw":
-            in_raw_block = True
-        elif stripped.strip() == "#end raw":
-            in_raw_block = False
-        elif _KICKSTART_SECTION_END.match(stripped):
-            in_kickstart_section = False
-        elif _KICKSTART_SECTION.match(stripped):
-            in_kickstart_section = True
-
-        if (not in_raw_block and not in_kickstart_section
-                and _ROOTPW_COMMAND.match(line)
-                and _ISCRYPTED_OPTION.search(line)
-                and _LITERAL_CRYPT_PREFIX.search(line.split("#", 1)[0])):
-            ending = "\r\n" if line.endswith("\r\n") else "\n"
-            output.extend(("#raw" + ending, line.rstrip("\r\n") + ending,
-                           "#end raw" + ending))
-        else:
-            output.append(line)
-    return "".join(output)
-
-
-def escape_shell_for_cheetah(script):
-    """Keep shell substitutions intact when Cobbler renders the Kickstart template."""
-    return script.replace("$", r"\$")
 
 
 def prefix_pxe_boot_arguments(content):
@@ -582,77 +470,6 @@ def prefix_pxe_boot_arguments(content):
     content = _LEGACY_PXE_VALUE_ARGUMENT.sub(
         lambda match: "inst." + match.group(0), content)
     return _LEGACY_PXE_FLAG_ARGUMENT.sub("inst.kssendmac", content)
-
-
-_REQUIRED_AFTER_INSTALL_PLACEHOLDERS = (
-    ("__AOPS_CLIENT_IP__", "'__AOPS_CLIENT_IP__'"),
-    ("__AOPS_CLIENT_PORT__", "'__AOPS_CLIENT_PORT__'"),
-    ("__AOPS_RPMS__", "(__AOPS_RPMS__)"),
-    ("__AOPS_GATEWAY__", "'__AOPS_GATEWAY__'"),
-    ("__AOPS_PREFIX__", "'__AOPS_PREFIX__'"),
-)
-_AFTER_INSTALL_PLACEHOLDER_PATTERN = re.compile(
-    "|".join(re.escape(delimited) for _, delimited in _REQUIRED_AFTER_INSTALL_PLACEHOLDERS)
-)
-
-
-def _quote_single_quoted_shell(value):
-    return "'" + str(value).replace("'", "'\"'\"'") + "'"
-
-
-def _validate_after_install_render_args(template, client_ip, port, prefix, gateway):
-    if not isinstance(template, str) or not template.strip():
-        raise ValueError("After-install script template is empty or does not exist")
-    if not isinstance(client_ip, str) or not client_ip.strip():
-        raise ValueError("Invalid after-install client_ip")
-    if (isinstance(port, bool)
-            or not isinstance(port, (int, str))
-            or (isinstance(port, int) and not 1 <= port <= 65535)
-            or (isinstance(port, str) and not port.strip())):
-        raise ValueError("Invalid after-install port")
-    if (isinstance(prefix, bool)
-            or not isinstance(prefix, (int, str))
-            or (isinstance(prefix, int) and not 0 <= prefix <= 32)
-            or (isinstance(prefix, str) and not prefix.strip())):
-        raise ValueError("Invalid after-install prefix")
-    if not isinstance(gateway, str):
-        raise ValueError("Invalid after-install gateway")
-
-
-def render_after_os_installed_script(template, client_ip, port, prefix, install_rpm=None,
-                                     gateway=""):
-    """Render values that are only known when an installation is started."""
-    rpm_list = parse_install_rpms(install_rpm)
-    if rpm_list is None:
-        raise ValueError(InstallCons.CHECK_RPM_NAME_TIPS)
-
-    _validate_after_install_render_args(template, client_ip, port, prefix, gateway)
-
-    active_template = "\n".join(
-        line.split("#", 1)[0]
-        for line in template.splitlines()
-        if not line.lstrip().startswith("#")
-    )
-    missing = [
-        name
-        for name, delimited in _REQUIRED_AFTER_INSTALL_PLACEHOLDERS
-        if delimited not in active_template
-    ]
-    if missing:
-        raise ValueError(f"Invalid after-install script template; missing placeholders: {', '.join(missing)}")
-
-    replacements = {
-        "'__AOPS_CLIENT_IP__'": _quote_single_quoted_shell(client_ip),
-        "'__AOPS_CLIENT_PORT__'": _quote_single_quoted_shell(port),
-        "(__AOPS_RPMS__)": "(" + " ".join(shlex.quote(package) for package in rpm_list) + ")",
-        "'__AOPS_GATEWAY__'": _quote_single_quoted_shell(gateway),
-        "'__AOPS_PREFIX__'": _quote_single_quoted_shell(prefix),
-    }
-    return "".join(
-        line if line.lstrip().startswith("#")
-        else _AFTER_INSTALL_PLACEHOLDER_PATTERN.sub(lambda match: replacements[match.group(0)], line)
-        for line in template.splitlines(keepends=True)
-    )
 
 
 def update_pxe_config_files(config_dir=InstallCons.PXE_CONFIG_DIR):
@@ -680,26 +497,7 @@ def update_pxe_config_files(config_dir=InstallCons.PXE_CONFIG_DIR):
 
 
 def _validate_host_ip(ip_str, network, *, gateway="", client_ip=""):
-    """Validate that a static or reused host IP is usable within the provisioning network."""
-    if not isinstance(ip_str, str):
-        return HostCons.CHECK_HOST_IP_TIPS
-    try:
-        address = ipaddress.IPv4Address(ip_str)
-    except ValueError:
-        return HostCons.CHECK_HOST_IP_TIPS
-
-    if address not in network or (
-        network.num_addresses > 2
-        and address in (network.network_address, network.broadcast_address)
-    ):
-        return InstallCons.HOST_IP_OUT_OF_SUBNET_TIPS
-
-    normalized = str(address)
-    if gateway and normalized == gateway:
-        return InstallCons.HOST_IP_CONFLICTS_GATEWAY_TIPS
-    if client_ip and normalized == client_ip:
-        return InstallCons.HOST_IP_CONFLICTS_SERVER_TIPS
-    return None
+    return validate_static_host_ip(ip_str, network, gateway=gateway, client_ip=client_ip)[1]
 
 
 def _check_host_ip_available_in_db(host_proxy, ip_str, current_host_id):

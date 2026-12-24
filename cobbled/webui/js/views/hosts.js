@@ -1,7 +1,7 @@
 import { createInstallProgress } from "../install_progress.js";
 import {
     addHost, autoInstall, batchAddHost, cancelInstall, deleteHost, downloadLogFile, getHostTemplateFile,
-    controlPower, queryPowerStatus, queryHosts, queryISO, queryKickstart, queryScript, stripSuffix, updateHost,
+    controlPower, precheckInstall, queryPowerStatus, queryHosts, queryISO, queryKickstart, queryScript, stripSuffix, updateHost,
 } from "../api.js";
 import {
     appState, canCancelHost, CLEANUP_STATE_META, getSelectedHosts, HOST_STATUS_META, isCleanupActive,
@@ -53,8 +53,64 @@ function summary() {
         </div>`).join("");
 }
 
+function powerMenuItems(targets, { includeProbeLabels = false } = {}) {
+    const mode = getBmcPowerMode();
+    if (mode === "off" || !targets.length) return "";
+    const parts = [];
+    if (includeProbeLabels) parts.push('<div class="action-menu-label">状态探测</div>');
+    parts.push(
+        '<button type="button" class="action-menu-item" role="menuitem" data-action="power_query">检测 BMC</button>',
+        '<button type="button" class="action-menu-item" role="menuitem" data-action="power_refresh">刷新电源状态</button>',
+    );
+    if (mode === "control") {
+        const item = (action, { label, danger }) => {
+            const disabled = targets.every(host => isPowerControlDisabled(host, hosts.powerCache.get(host.host_id), action))
+                ? "disabled" : "";
+            return `<button type="button" class="action-menu-item${danger ? " is-danger" : ""}" role="menuitem" data-action="${action}" ${disabled}>${label}</button>`;
+        };
+        const normal = Object.entries(POWER_ACTION_META).filter(([, meta]) => !meta.danger);
+        const dangerous = Object.entries(POWER_ACTION_META).filter(([, meta]) => meta.danger);
+        if (includeProbeLabels) {
+            parts.push('<div class="action-menu-divider" role="separator"></div>',
+                '<div class="action-menu-label">电源控制</div>');
+        }
+        parts.push(...normal.map(([action, meta]) => item(action, meta)));
+        if (dangerous.length) {
+            parts.push('<div class="action-menu-divider" role="separator"></div>',
+                ...dangerous.map(([action, meta]) => item(action, meta)));
+        }
+    }
+    return parts.join("");
+}
+
+function batchPowerMenu(targets) {
+    const items = powerMenuItems(targets, { includeProbeLabels: true });
+    if (!items) return "";
+    return `<details class="action-menu">
+        <summary class="btn btn-sm action-menu-trigger" aria-haspopup="menu">电源管理</summary>
+        <div class="action-menu-panel" role="menu">${items}</div>
+    </details>`;
+}
+
+function rowMenuItems(host, lock) {
+    const parts = [
+        `<button type="button" class="action-menu-item" role="menuitem" data-action="edit" ${lock}>编辑</button>`,
+        `<button type="button" class="action-menu-item" role="menuitem" data-action="log">下载日志</button>`,
+    ];
+    const powerItems = powerMenuItems([host]);
+    if (powerItems) {
+        parts.push('<div class="action-menu-divider" role="separator"></div>',
+            '<div class="action-menu-label">BMC 与电源</div>',
+            powerItems);
+    }
+    return parts.join("");
+}
+
 function hostRow(host, index) {
     const lock = isHostLocked(host) ? `disabled title="${lockHint}"` : "";
+    const primary = canCancelHost(host)
+        ? '<button class="text-link" data-action="cancel">取消</button>'
+        : `<button class="text-link" data-action="install" ${lock}>装机</button>`;
     return `
         <tr class="is-clickable" data-index="${index}">
             <td><input type="checkbox" aria-label="选择 ${escapeHtml(host.host_name)}"></td>
@@ -66,12 +122,12 @@ function hostRow(host, index) {
             <td>${renderStatusCell(CLEANUP_STATE_META[host.cleanup?.state])}</td>
             ${powerFields(host).map(([, value]) => `<td>${value}</td>`).join("")}
             <td><div class="row-actions">
-                ${powerButtons([host], "text-link")}
+                ${primary}
                 <button class="text-link" data-action="detail">详情</button>
-                <button class="text-link" data-action="install" ${lock}>装机</button>
-                ${canCancelHost(host) ? '<button class="text-link" data-action="cancel">取消</button>' : ""}
-                <button class="text-link" data-action="edit" ${lock}>编辑</button>
-                <button class="text-link" data-action="log">日志</button>
+                <details class="action-menu">
+                    <summary class="text-link action-menu-trigger" aria-haspopup="menu">更多</summary>
+                    <div class="action-menu-panel" role="menu">${rowMenuItems(host, lock)}</div>
+                </details>
             </div></td>
         </tr>`;
 }
@@ -89,9 +145,9 @@ function updateSelection() {
         row.querySelector("input").checked = checked;
     }
     byId("hostSelection").hidden = !selected.length;
-    byId("selectionInfo").textContent = `已选 ${selected.length} 台` + (locked ? " · 所选含锁定主机，不能装机或删除" : "");
-    byId("batchPower").innerHTML = powerButtons(selected);
-    byId("batchInstall").disabled = locked || !selected.length;
+    byId("selectionInfo").textContent = `已选 ${selected.length} 台` + (locked ? " · 所选含锁定主机，可预检，不能批量删除" : "");
+    byId("batchPower").innerHTML = batchPowerMenu(selected);
+    byId("batchInstall").disabled = !selected.length;
     byId("batchCancel").disabled = !selected.some(canCancelHost);
     byId("batchDelete").disabled = locked || !selected.length;
 }
@@ -203,7 +259,32 @@ function bindFilters(ctx) {
     };
 }
 
+let disposeMenus = null;
+
+function closeActionMenus(except = null) {
+    for (const containerId of ["hostRows", "hostSelection"]) {
+        for (const menu of byId(containerId)?.querySelectorAll("details.action-menu[open]") || []) {
+            if (menu !== except) menu.open = false;
+        }
+    }
+}
+
+function positionActionMenu(menu) {
+    const trigger = menu.querySelector("summary");
+    const panel = menu.querySelector(".action-menu-panel");
+    if (!trigger?.getBoundingClientRect || !panel) return;
+    const rect = trigger.getBoundingClientRect();
+    const width = panel.offsetWidth || 156;
+    const height = panel.offsetHeight || 200;
+    const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+    const below = rect.bottom + 4;
+    const top = below + height <= window.innerHeight - 8 ? below : Math.max(8, rect.top - height - 4);
+    panel.style.left = left + "px";
+    panel.style.top = top + "px";
+}
+
 function bindActions(ctx) {
+    disposeMenus?.();
     byId("newHost").onclick = () => openHostForm(ctx);
     byId("importCsv").onclick = () => openImport(ctx);
     byId("hostTemplate").onclick = downloadTemplate;
@@ -213,30 +294,76 @@ function bindActions(ctx) {
         if (event.target.checked) hosts.items.forEach(host => hosts.selectedIds.add(host.host_id));
         updateSelection();
     };
-    byId("hostRows").onchange = event => {
+    const hostRows = byId("hostRows");
+    hostRows.onchange = event => {
         const host = hosts.items[event.target.closest("tr").dataset.index];
         if (event.target.checked) hosts.selectedIds.add(host.host_id);
         else hosts.selectedIds.delete(host.host_id);
         updateSelection();
     };
-    byId("hostRows").onclick = event => {
-        const row = event.target.closest("tr[data-index]");
-        if (!row || event.target.closest("input, label, a, select, textarea, button:disabled")) return;
-        const host = hosts.items[row.dataset.index];
-        const action = event.target.closest("button")?.dataset.action || "detail";
-        return hostAction(ctx, host, action, event.target.closest("button"));
+    const onMenuToggle = event => {
+        const menu = event.target;
+        if (!menu?.matches?.("details.action-menu") || !menu.open) return;
+        closeActionMenus(menu);
+        positionActionMenu(menu);
     };
+    hostRows.addEventListener?.("toggle", onMenuToggle, true);
+    byId("hostSelection").addEventListener?.("toggle", onMenuToggle, true);
+    hostRows.onclick = event => {
+        const row = event.target.closest("tr[data-index]");
+        if (!row || event.target.closest("input, label, a, select, textarea, summary, button:disabled")) return;
+        const button = event.target.closest("button");
+        if (!button && event.target.closest(".action-menu")) return;
+        const menu = button?.closest?.("details.action-menu");
+        if (menu) menu.open = false;
+        const host = hosts.items[row.dataset.index];
+        const action = button?.dataset.action || "detail";
+        return hostAction(ctx, host, action, button);
+    };
+    if (typeof window !== "undefined" && window.addEventListener) {
+        const onDocClick = event => {
+            if (!event.target?.closest?.("details.action-menu")) closeActionMenus();
+        };
+        const onKeyDown = event => {
+            if (event.key === "Escape") closeActionMenus();
+        };
+        const onViewportChange = () => closeActionMenus();
+        window.addEventListener("click", onDocClick);
+        window.addEventListener("keydown", onKeyDown);
+        window.addEventListener("scroll", onViewportChange, true);
+        window.addEventListener("resize", onViewportChange);
+        disposeMenus = () => {
+            window.removeEventListener("click", onDocClick);
+            window.removeEventListener("keydown", onKeyDown);
+            window.removeEventListener("scroll", onViewportChange, true);
+            window.removeEventListener("resize", onViewportChange);
+            disposeMenus = null;
+        };
+    }
     byId("batchPower").onclick = event => {
         const button = event.target.closest("button");
-        if (button && !button.disabled) return powerAction(ctx, getSelectedHosts(appState), button);
+        if (button && !button.disabled) {
+            closeActionMenus();
+            return powerAction(ctx, getSelectedHosts(appState), button);
+        }
     };
     byId("clearSelection").onclick = () => {
+        closeActionMenus();
         hosts.selectedIds.clear();
         updateSelection();
     };
-    byId("batchInstall").onclick = () => openInstall(ctx, getSelectedHosts(appState));
-    byId("batchCancel").onclick = () => openCancel(ctx, getSelectedHosts(appState).filter(canCancelHost));
-    byId("batchDelete").onclick = event => removeHosts(ctx, getSelectedHosts(appState), event.currentTarget);
+    byId("batchInstall").onclick = () => {
+        closeActionMenus();
+        return openInstall(ctx, getSelectedHosts(appState));
+    };
+    byId("batchCancel").onclick = () => {
+        closeActionMenus();
+        return openCancel(ctx, getSelectedHosts(appState).filter(canCancelHost));
+    };
+    byId("batchDelete").onclick = event => {
+        closeActionMenus();
+        return removeHosts(ctx, getSelectedHosts(appState), event.currentTarget);
+    };
 }
 
 export async function render(ctx) {
@@ -272,13 +399,21 @@ export async function render(ctx) {
         </form>
         <div id="hostError"></div>
         <div class="selection-bar" id="hostSelection" hidden>
-            <span class="selection-info" id="selectionInfo"></span>
             <div class="toolbar-group">
-                <div class="toolbar-group" id="batchPower"></div>
-                <button class="btn btn-primary btn-sm" id="batchInstall">发起自动装机</button>
-                <button class="btn btn-sm" id="batchCancel">取消装机</button>
-                <button class="btn btn-danger btn-sm" id="batchDelete">删除所选</button>
-                <button class="text-link" id="clearSelection">清空选择</button>
+                <span class="selection-info" id="selectionInfo"></span>
+                <button class="text-link" type="button" id="clearSelection">清空选择</button>
+            </div>
+            <div class="toolbar-group">
+                <button class="btn btn-primary btn-sm" type="button" id="batchInstall">发起自动装机</button>
+                <div id="batchPower"></div>
+                <details class="action-menu" id="batchMoreMenu">
+                    <summary class="btn btn-sm action-menu-trigger" aria-haspopup="menu">更多</summary>
+                    <div class="action-menu-panel" role="menu">
+                        <button type="button" class="action-menu-item" role="menuitem" id="batchCancel">取消装机</button>
+                        <div class="action-menu-divider" role="separator"></div>
+                        <button type="button" class="action-menu-item is-danger" role="menuitem" id="batchDelete">删除所选</button>
+                    </div>
+                </details>
             </div>
         </div>
         <div class="panel">
@@ -318,6 +453,7 @@ export async function render(ctx) {
 
 export function unmount() {
     hosts.requestSeq++;
+    disposeMenus?.();
     disposeDetail();
     hosts.selectedIds.clear();
     hosts.items = [];
@@ -557,7 +693,7 @@ function drawerForm(content, submitLabel, danger = false) {
     </form>`;
 }
 
-function bindForm(ctx, validators, busyText, submit, validateGroup = () => ({})) {
+function bindForm(ctx, validators, busyText, submit, validateGroup = () => ({}), refreshHosts = true) {
     const form = byId("hostForm");
     const button = form.querySelector('[type="submit"]');
     byId("dismissForm").onclick = closeDrawer;
@@ -573,7 +709,7 @@ function bindForm(ctx, validators, busyText, submit, validateGroup = () => ({}))
             errors[name] = validate(form.elements[name].value);
         }
         if (!applyFormErrors(form, errors)) return;
-        write(ctx, button, busyText, () => submit(values, form));
+        return write(ctx, button, busyText, () => submit(values, form), refreshHosts);
     };
     return form;
 }
@@ -767,8 +903,62 @@ function openImport(ctx) {
     };
 }
 
+const precheckMeta = {
+    passed: { label: "通过", tone: "ok" },
+    warning: { label: "警告", tone: "warn" },
+    failed: { label: "失败", tone: "err" },
+    skipped: BMC_CHECK_META.skipped,
+};
+
+function renderPrecheck(payload, data) {
+    const { total, passed, failed, skipped } = data.summary;
+    const sources = { explicit: "指定", reused: "复用", pool: "地址池" };
+    const checks = data.shared_checks.map(check => {
+        const message = display(check.message);
+        const highlight = check.key === "pxe_dir" || check.key === "ip_pool" || check.status === "warning";
+        return `<div class="precheck-item">${renderStatusCell(precheckMeta[check.status])}
+            <span>${highlight ? `<strong>${message}</strong>` : message}</span></div>`;
+    });
+    const rows = data.hosts.map(item => `<tr>
+        <td>${identity(item)}</td>
+        <td>${renderStatusCell(BMC_CHECK_META[item.bmc_check])}</td>
+        <td class="mono">${display(item.planned_host_ip)}
+            ${item.ip_source ? display(sources[item.ip_source]) : ""}</td>
+        <td>${renderStatusCell(precheckMeta[item.result])}</td>
+        <td>${display(item.reason)}</td></tr>`);
+    return `<div class="form-stack">
+        <h3>${display(payload.iso_name)} (${display(payload.arch)})</h3>
+        <div>Kickstart 模板：${display(payload.ks_name)} · 安装后脚本：${display(payload.script_name || "不执行脚本")}</div>
+        <h3>全局检查${data.ip_pool ? " · 地址池可用 " + display(data.ip_pool.available) + " 个 IP" : ""}</h3>
+        <div class="precheck-list">${checks.join("")}</div>
+        ${drawerTable(["主机 / BMC IP", "BMC 检测", "预计业务 IP", "结果", "原因"], rows)}
+        <strong>共 ${display(total)} 台，通过 ${display(passed)} 台，失败 ${display(failed)} 台${skipped ? `（跳过 ${display(skipped)} 台）` : ""}</strong>
+        <div class="form-actions">
+            <button class="btn" id="editInstall">返回修改</button>
+            <button class="btn" id="recheckInstall">重新检查</button>
+            <button class="btn btn-primary" id="confirmInstall" disabled>
+                ${passed === total ? "发起装机" : `仅安装通过检查的 ${display(passed)} 台`}</button>
+        </div>
+    </div>`;
+}
+
+function passedInstallHosts(hostList, results) {
+    const passed = new Map(results.filter(item => item.result === "passed").map(item => [item.bmc_ip, item]));
+    // An excluded static address would otherwise become available to the allocator.
+    const pinPool = hostList.some(host => host.host_ip && !passed.has(host.bmc_ip));
+    return hostList.filter(host => passed.has(host.bmc_ip)).map(host => {
+        const item = passed.get(host.bmc_ip);
+        if (pinPool && item.ip_source === "pool" && item.planned_host_ip) {
+            return { ...host, host_ip: item.planned_host_ip };
+        }
+        return host;
+    });
+}
+
 async function openInstall(ctx, targets) {
+    let controller;
     openDrawer({
+        onClose: () => controller?.abort(),
         title: "发起自动装机",
         body: '<div id="installLoading" role="status">正在加载镜像、模板和脚本…</div>',
     });
@@ -811,11 +1001,14 @@ async function openInstall(ctx, targets) {
             "用英文逗号分隔，最多 10 个包、256 个字符。服务端将执行 yum search 检查。")}
         ${input("gateway", "网关（可选）", "", "填写 IPv4 地址，留空沿用服务端配置。")}
         <p class="field-hint">下发指令将重启目标主机并开始安装，请确认已备份重要数据。</p>`;
-    updateDrawerBody(drawerForm(content, "发起装机"));
+    updateDrawerBody(`<div id="installFormPane">${drawerForm(content, "装机前检查")}</div>
+        <div id="installPrecheckPane" hidden></div>`);
+    const formPane = byId("installFormPane");
+    const precheckPane = byId("installPrecheckPane");
     const form = byId("hostForm");
     const arch = () => form.elements.iso_name.selectedOptions[0]?.dataset.arch;
     const hostList = () => targets.map((host, index) => ({
-        bmc_ip: host.bmc_ip, host_ip: form.elements["host_ip_" + index].value,
+        host_id: host.host_id, bmc_ip: host.bmc_ip, host_ip: form.elements["host_ip_" + index].value,
     }));
     const validators = {
         iso_name: value => value && arch() ? "" : "请选择包含架构信息的 ISO 镜像",
@@ -839,24 +1032,87 @@ async function openInstall(ctx, targets) {
             setFieldError(form.elements[name], errors[name]);
         });
     }, true);
-    bindForm(ctx, validators, "正在下发装机指令…", async values => {
-        const selected = new Map(targets.map(host => [host.host_id, host.bmc_ip]));
-        for (const host of hosts.items) {
-            if (!selected.has(host.host_id)) continue;
-            if (isHostLocked(host)) throw new Error(lockHint);
-            if (selected.get(host.host_id) !== host.bmc_ip) {
-                throw new Error("目标主机的 BMC IP 已变更，请重新选择主机。");
-            }
-        }
+    let snapshot;
+    let checkedKey = "";
+    function buildPayload(values = Object.fromEntries(new FormData(form))) {
         const payload = {
             host_list: hostList(), iso_name: values.iso_name, arch: arch(), ks_name: values.ks_name,
             script_name: values.script_name, install_rpm: values.install_rpm,
             reuse_host_ip: form.elements.reuse_host_ip.checked,
         };
         if (values.gateway) payload.gateway = values.gateway;
-        const { data } = await autoInstall(payload);
-        showReceipt(ctx, form, "install", data, targets);
-    }, ipErrors);
+        return payload;
+    }
+    function invalidate() {
+        snapshot = null;
+        checkedKey = "";
+        controller?.abort();
+        const confirm = precheckPane.querySelector("#confirmInstall");
+        if (confirm) confirm.disabled = true;
+    }
+    function invalidateOnChange() {
+        if (checkedKey && JSON.stringify(buildPayload()) === checkedKey) return;
+        invalidate();
+    }
+    form.addEventListener("input", invalidateOnChange);
+    form.addEventListener("change", invalidateOnChange);
+
+    async function check(values) {
+        if (form.contains?.(document.activeElement)) document.activeElement.blur();
+        invalidate();
+        controller = new AbortController();
+        const { signal } = controller;
+        const payload = buildPayload(values);
+        const key = JSON.stringify(payload);
+        try {
+            const { data } = await precheckInstall(payload, { signal });
+            if (signal.aborted || !form.isConnected) return;
+            showPrecheck(payload, data, key);
+        } catch (error) {
+            if (!signal.aborted) throw error;
+        } finally {
+            controller = null;
+        }
+    }
+
+    function showPrecheck(payload, data, key) {
+        precheckPane.innerHTML = renderPrecheck(payload, data);
+        formPane.hidden = true;
+        precheckPane.hidden = false;
+        const confirm = byId("confirmInstall");
+        const retry = byId("recheckInstall");
+        const edit = byId("editInstall");
+        edit.onclick = () => {
+            invalidate();
+            precheckPane.hidden = true;
+            formPane.hidden = false;
+        };
+        retry.onclick = () => write(ctx, retry, "正在检查…",
+            () => check(Object.fromEntries(new FormData(form))), false);
+        if (data.shared_ok === true && data.summary.passed > 0) {
+            snapshot = data;
+            checkedKey = key;
+            confirm.disabled = false;
+        }
+        confirm.onclick = () => {
+            if (confirm.disabled || snapshot !== data) return;
+            return write(ctx, confirm, "正在下发装机指令…", install);
+        };
+
+        async function install() {
+            edit.disabled = retry.disabled = true;
+            try {
+                const host_list = passedInstallHosts(payload.host_list, data.hosts);
+                const passedTargets = targets.filter(host => host_list.some(item => item.bmc_ip === host.bmc_ip));
+                const result = await autoInstall({ ...payload, host_list });
+                showReceipt(ctx, form, "install", result.data, passedTargets);
+            } finally {
+                edit.disabled = retry.disabled = false;
+            }
+        }
+    }
+
+    bindForm(ctx, validators, "正在检查…", check, ipErrors, false);
 }
 
 function openCancel(ctx, targets) {

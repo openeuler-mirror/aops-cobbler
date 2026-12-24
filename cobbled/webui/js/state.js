@@ -72,6 +72,7 @@ export const appState = {
 };
 
 export const BMC_CHECK_META = {
+    skipped: { label: "已跳过", tone: "idle" },
     passed: { label: "检测通过", tone: "ok" },
     failed: { label: "检测失败", tone: "err" },
     unknown: { label: "状态未知", tone: "idle" },
