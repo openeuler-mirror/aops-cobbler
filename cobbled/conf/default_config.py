@@ -35,7 +35,7 @@ uwsgi = {
     "DAEMONIZE": "/var/log/aops/uwsgi/aops-cobbler.log",
     "HTTP-TIMEOUT": 600,
     "HARAKIRI": 600,
-    "PROCESSES": 2,
+    "PROCESSES": 1,
     "GEVENT": 100
 }
 
